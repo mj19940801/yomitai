@@ -463,12 +463,23 @@ function fmtDate(t){ const d = new Date(t); return `${d.getFullYear()}/${d.getMo
 function toast(msg, ms = 2400){ const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), ms); }
 function hue(d){ let h = 0; for (const c of d) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 55% 68%)`; }
 /* URL末尾が「作品名-12345.html」のような形なら、作品名の部分を仮タイトルにする */
+/* URLの中の作品名らしい部分を仮タイトルにする
+   例: /archives/123/神の手-触った相手が…/  →  神の手-触った相手が…
+       /doujinshi/natsu-no-owari-ni-japanese-2345678.html  →  natsu no owari ni */
+const PATH_WORDS = /^(doujin|doujinshi|douji|manga|comic|comics|archives?|post|posts|entry|entries|article|articles|works?|detail|details|product|products|item|items|g|gallery|galleries|reader|read|view|book|books|title|titles|ja|jp|en|zh|cn|ko|amp|page|p|html?|php|index|category|tag|eromanga|hentai|ero|r18|blog)$/i;
+const JP = /[\u3040-\u30ff\u3400-\u9fff\uff66-\uff9f]/;
 function slugTitle(path){
   if (classifyPath(path) !== "work") return "";
-  const last = path.split("/").filter(Boolean).pop() || "";
-  let t = last.replace(/\.(html?|php)$/i, "").replace(/[-_]?\d{4,}$/, "").replace(/[-_]+/g, " ").trim();
-  t = t.replace(/\s+(japanese|english|chinese|korean)$/i, "");
-  return (/[a-z\u3040-\u30ff\u4e00-\u9fff]/i.test(t) && t.includes(" ") && t.length >= 6) ? t : "";
+  const segs = path.split("/").filter(Boolean).map(seg =>
+    seg.replace(/\.(html?|php|aspx?)$/i, "").replace(/^\d+[-_]/, "").replace(/[-_]?\d{4,}$/, "").trim()
+  ).filter(seg => seg && !/^\d+$/.test(seg) && !PATH_WORDS.test(seg));
+  if (!segs.length) return "";
+  // 日本語を含む部分があればそれを優先（記号はそのまま残す）
+  const jp = segs.filter(x => JP.test(x)).sort((a, b) => b.length - a.length)[0];
+  if (jp && jp.replace(/[^\u3040-\u30ff\u3400-\u9fff]/g, "").length >= 2) return jp.replace(/_/g, " ").trim();
+  // 英字の場合は「単語-単語-単語」の形だけ
+  let t = segs[segs.length - 1].replace(/[-_]+/g, " ").replace(/\s+(japanese|english|chinese|korean)$/i, "").trim();
+  return (/[a-z]/i.test(t) && t.includes(" ") && t.length >= 6) ? t : "";
 }
 function prettyUrl(u){
   try{
@@ -480,19 +491,28 @@ function prettyUrl(u){
     let path = x.pathname.replace(/\/+$/, "");
     try{ path = decodeURIComponent(path); }catch{}
     const slug = slugTitle(path);
-    return slug ? `${slug}（${host}）` : host + path;
+    const st = slug ? (cleanTitle(slug, u) || slug) : "";
+    return st ? `${st}（${host}）` : host + path;
   }catch{ return u; }
 }
 /* 「タイトル | サイト名」「タイトル - E-Hentai Galleries」などの末尾のサイト名を除く */
+/* ページタイトルの前後に付いたサイト名・分類（【エロ同人誌】〜 | サイト名 など）を除く */
+const JUNK = /エロ|同人|漫画|マンガ|まんが|コミック|無料|成年|r-?18|hentai|doujin|read online|まとめ|読み放題|galleries|gallery|オンライン/i;
 function cleanTitle(t, u){
   t = (t || "").trim();
   const lab = (domainOf(u).split(".").slice(-2, -1)[0] || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
-  if (lab.length < 3) return t;
+  const isSiteName = x => (lab.length >= 3 && x.replace(/[^a-z0-9]/gi, "").toLowerCase().includes(lab)) || JUNK.test(x);
   t = t.replace(/\s+-\s+read online\b.*$/i, "").trim();
-  for (let k = 0; k < 3; k++){
-    const m = t.match(/^(.*\S)\s+[|｜\-–—]\s+([^|｜]*)$/);
-    if (!m) break;
-    if (m[2].replace(/[^a-z0-9]/gi, "").toLowerCase().includes(lab)) t = m[1].trim(); else break;
+  for (let k = 0; k < 4; k++){
+    // 末尾: 「 | サイト名」「｜サイト名」「 - サイト名」
+    const m = t.match(/^(.*?\S)\s*[|｜]\s*([^|｜]+)$/) || t.match(/^(.*\S)\s+[\-–—]\s+(.+)$/);
+    if (m && isSiteName(m[2])){ t = m[1].trim(); continue; }
+    // 先頭: 「【エロ同人誌】」「[エロ漫画]」「エロ同人誌：」
+    const h = t.match(/^\s*[【\[［]([^】\]］]*)[】\]］]\s*(.+)$/);
+    if (h && JUNK.test(h[1]) && !/[(（]/.test(h[1])){ t = h[2].trim(); continue; }
+    const c = t.match(/^\s*([^:：]{1,20})[:：]\s*(.+)$/);
+    if (c && JUNK.test(c[1])){ t = c[2].trim(); continue; }
+    break;
   }
   return t;
 }
@@ -739,11 +759,12 @@ function whoHTML(it){
 function displayTitle(it){
   // 一覧では [サークル (作者)] の部分を省いて見やすく
   if (!it.title) return prettyUrl(it.url);
+  const title = cleanTitle(it.title, it.url) || it.title;
   if (it.author || it.circle){
-    const t = it.title.replace(/^\s*(?:[(（][^)）]*[)）]\s*)?[\[【][^\]】]+[\]】]\s*/, "");
-    return t || it.title;
+    const t = title.replace(/^\s*(?:[(（][^)）]*[)）]\s*)?[\[【][^\]】]+[\]】]\s*/, "");
+    return t || title;
   }
-  return it.title;
+  return title;
 }
 const BADGE = {unread: ["b-unread", "未読"], hold: ["b-hold", "保留"], read: ["b-read", "読んだ"]};
 const KIND_SHORT = {web: "🔍 Web検索", site: "🔍 サイト内検索", list: "一覧ページ", top: "トップページ"};
