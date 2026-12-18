@@ -79,6 +79,8 @@
   .b-unread{background:rgba(255,122,147,.15);color:var(--accent)}
   .b-hold{background:rgba(242,196,90,.15);color:var(--warn)}
   .b-read{background:rgba(111,212,154,.15);color:var(--ok)}
+  .b-kind{background:rgba(122,184,255,.15);color:var(--accent2)}
+  .kindl{font-size:11px;color:var(--accent2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .memo{font-size:12px;color:#c8c8d0;margin-top:4px;white-space:pre-wrap}
   .acts{display:flex;gap:2px;flex:none;align-items:center}
   .acts button{padding:4px 7px;font-size:15px;line-height:1}
@@ -178,6 +180,7 @@
     </div>
     <div class="filters">
       <input type="search" id="q" placeholder="検索（タイトル・作者・サークル・タグ・メモ）  #タグ  site:ドメイン">
+      <select id="kind"></select>
       <select id="sort">
         <option value="added_desc">追加が新しい順</option>
         <option value="added_asc">追加が古い順</option>
@@ -222,6 +225,7 @@
     <button data-bulk="hold">保留</button>
     <button data-bulk="tag">タグ追加</button>
     <button data-bulk="author">作者を設定</button>
+    <button data-bulk="kind">種類を変更</button>
     <button data-bulk="fetch" class="needs-helper">表紙・情報を取得</button>
     <button data-bulk="open">まとめて開く</button>
     <button data-bulk="delete">削除</button>
@@ -286,6 +290,7 @@
       <label>状態 <select id="edStatus">
         <option value="unread">未読</option><option value="hold">保留</option><option value="read">読んだ</option>
       </select></label>
+      <label>種類 <select id="edKind"></select></label>
       <button type="button" id="edFetch" class="needs-helper">ページから再取得</button>
       <button type="button" id="edParse">タイトルから作者を分解</button>
     </div>
@@ -430,7 +435,7 @@ function dbDel(ids){
 let items = [];
 const byKey = new Map();
 const PAGE = 100;
-let shown = PAGE, status = "unread", facet = null;   // facet = {f:"author", v:"名前"}
+let shown = PAGE, status = "unread", facet = null, kindSel = "";   // facet = {f:"author", v:"名前"}
 const selected = new Set();
 const settings = Object.assign({view: "grid", autoRead: false, yomi: {}}, JSON.parse(localStorage.getItem("yomitai_settings") || "{}"));
 const saveSettings = () => localStorage.setItem("yomitai_settings", JSON.stringify(settings));
@@ -443,9 +448,11 @@ const FIELD_LABEL = {author: "作者", circle: "サークル", parody: "原作",
 function normUrl(u){
   try{
     const x = new URL(u.trim());
-    x.hash = "";
+    const host0 = x.host.replace(/^www\./, "").toLowerCase();
+    if (SEARCH_ENGINE.test(host0) && x.searchParams.get("q")) return host0 + "/search?q=" + x.searchParams.get("q").trim().replace(/\s+/g, " ");
+    if (!(/search/i.test(x.pathname) && x.hash.length > 1) && !/^#[\/!]/.test(x.hash)) x.hash = "";
     [...x.searchParams.keys()].forEach(k => { if (/^(utm_|fbclid|gclid)/i.test(k)) x.searchParams.delete(k); });
-    return x.host.replace(/^www\./, "").toLowerCase() + x.pathname.replace(/\/+$/, "") + (x.search || "");
+    return x.host.replace(/^www\./, "").toLowerCase() + x.pathname.replace(/\/+$/, "") + (x.search || "") + (x.hash || "");
   }catch{ return u.trim(); }
 }
 function domainOf(u){ try{ return new URL(u).host.replace(/^www\./, ""); }catch{ return ""; } }
@@ -466,8 +473,10 @@ function slugTitle(path){
 function prettyUrl(u){
   try{
     const x = new URL(u), host = x.host.replace(/^www\./, "");
-    const q = x.searchParams.get("q") || x.searchParams.get("f_search") || x.searchParams.get("search") || x.searchParams.get("keyword");
-    if (q) return `🔍 ${q}（${host}）`;
+    if (isSearch(autoKind(u))){
+      const q = searchQuery(u);
+      if (q) return cleanQuery(q);
+    }
     let path = x.pathname.replace(/\/+$/, "");
     try{ path = decodeURIComponent(path); }catch{}
     const slug = slugTitle(path);
@@ -487,18 +496,57 @@ function cleanTitle(t, u){
   }
   return t;
 }
-function classifyPath(path, host = "", search = ""){
+const SEARCH_ENGINE = /(^|\.)(google|bing|yahoo|duckduckgo|baidu|naver|ecosia|brave)\.[a-z.]+$/;
+const KINDS = [
+  ["work", "作品"],
+  ["web",  "探し中（Web検索）"],
+  ["site", "探し中（サイト内検索）"],
+  ["list", "一覧ページ（タグ・作者など）"],
+  ["top",  "トップページ"],
+];
+const KIND_LABEL = Object.fromEntries(KINDS);
+function classifyPath(path, host = "", search = "", hash = ""){
   path = path.toLowerCase();
-  if (/(^|\.)(google|bing|yahoo|duckduckgo|baidu|naver)\.[a-z.]+$/.test(host) || host.startsWith("search.")) return "search";
-  if (/[?&](q|f_search|search|keyword|query|word)=/.test(search) || /\/search/.test(path)) return "search";
+  if (SEARCH_ENGINE.test(host) || host.startsWith("search.")) return "web";
+  if (/[?&](q|f_search|search|keyword|keywords|query|term|word|s)=/.test(search) || /search/.test(path) || /[#&?](q|query|search)=/.test(hash)) return "site";
   if (path === "" || path === "/" || /^\/(index\.(html?|php))?$/.test(path)) return "top";
   if (/\/(tag|tags|artist|artists|group|groups|series|character|characters|parody|parodies|category|categories|circle|circles|author|authors|type|language|uploader|popular|ranking|list|favorites?|watched)(\/|-|\.|$)/.test(path)
       || /\/index-/.test(path) || (/^\/[a-z]+\/?$/.test(path) && !search) || /\/page\/\d+/.test(path)) return "list";
   return "work";
 }
-function classify(it){
-  try{ const x = new URL(it.url); return classifyPath(x.pathname, x.host.replace(/^www\./, ""), x.search); }
+function autoKind(u){
+  try{ const x = new URL(u); return classifyPath(x.pathname, x.host.replace(/^www\./, ""), x.search, x.hash); }
   catch{ return "work"; }
+}
+function classify(it){ return it.kind || autoKind(it.url); }
+const isSearch = k => k === "web" || k === "site";
+
+/* 検索ページの検索ワードを取り出す */
+function searchQuery(u){
+  try{
+    const x = new URL(u);
+    for (const k of ["q", "f_search", "search", "keyword", "keywords", "query", "term", "word", "s", "p"]){
+      const v = x.searchParams.get(k); if (v) return v.trim();
+    }
+    const h = new URLSearchParams(x.hash.replace(/^#\/?/, "").replace(/^[^?]*\?/, ""));
+    for (const k of ["q", "query", "search"]){ const v = h.get(k); if (v) return v.trim(); }
+    // hitomi.la の search.html?語句 のような形
+    if (/search/i.test(x.pathname)){
+      const raw = (x.search.slice(1) || x.hash.slice(1)).replace(/\+/g, " ");
+      try{ return decodeURIComponent(raw).trim(); }catch{ return raw.trim(); }
+    }
+    // /search/語句 の形
+    const m = x.pathname.match(/\/search\/([^/]+)/i);
+    if (m){ try{ return decodeURIComponent(m[1]).replace(/[+_-]/g, " ").trim(); }catch{} }
+  }catch{}
+  return "";
+}
+/* 「〇〇 同人誌」の決まり文句を除いて、探している作品名だけにする */
+const NOISE = /^(同人誌|同人|どうじんし|doujinshi|doujin|hentai|エロ同人|エロ漫画|エロ|漫画|マンガ|まんが|無料|無料で読む|読む|読み放題|全ページ|全巻|raw|rar|zip|pdf|dl|ダウンロード|hitomi|nhentai|e-hentai|ehentai|exhentai|sukebei|torrent|日本語|中文|english|japanese)$/i;
+function cleanQuery(q){
+  const words = q.replace(/\bsite:\S+/gi, " ").split(/[\s　]+/).filter(Boolean);
+  const kept = words.filter(w => !NOISE.test(w));
+  return (kept.length ? kept : words).join(" ");
 }
 function safeHref(u){ return /^https?:\/\//i.test(u) ? u : "#"; }
 function index(){ byKey.clear(); for (const it of items) byKey.set(normUrl(it.url), it); }
@@ -619,6 +667,8 @@ function query(){
   let list = items.filter(it => {
     if (status === "star"){ if (!it.star) return false; }
     else if (status !== "all" && it.status !== status) return false;
+    if (kindSel === "search"){ if (!isSearch(classify(it))) return false; }
+    else if (kindSel && classify(it) !== kindSel) return false;
     if (facet){ if (facet.f === "nocover"){ if (it.cover) return false; } else if (!valuesOf(it, facet.f).includes(facet.v)) return false; }
     for (const t of tokens){
       if (t.startsWith("#")){ if (!it.tags.some(g => g.toLowerCase() === t.slice(1))) return false; }
@@ -653,6 +703,7 @@ function render(){
   current = query();
   const c = {unread: 0, hold: 0, read: 0};
   for (const it of items) c[it.status]++;
+  renderKindSelect();
   $("#stats").innerHTML = `未読 <b>${c.unread}</b> ・ 保留 <b>${c.hold}</b> ・ 読んだ <b>${c.read}</b>` +
     (facet ? `<span class="chip" id="clrFacet">${FIELD_LABEL[facet.f]}${facet.v ? ": " + esc(facet.v) : ""} ✕</span>` : "");
   const cf = $("#clrFacet"); if (cf) cf.onclick = () => { facet = null; shown = PAGE; render(); };
@@ -673,7 +724,9 @@ function render(){
 }
 function coverHTML(it, cls){
   const d = domainOf(it.url);
-  const ph = `<span class="fav" style="background:${hue(d)}">${esc((d[0] || "?").toUpperCase())}</span>`;
+  const k = classify(it);
+  const ph = isSearch(k) ? `<span class="fav" style="background:#2c3440;color:#9fc4ff">🔍</span>`
+    : `<span class="fav" style="background:${hue(d)}">${esc((d[0] || "?").toUpperCase())}</span>`;
   if (!it.cover) return ph;
   return `<img class="${cls}" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" src="${esc(safeHref(it.cover))}" data-cover data-ref="${esc(it.url)}">`;
 }
@@ -693,6 +746,23 @@ function displayTitle(it){
   return it.title;
 }
 const BADGE = {unread: ["b-unread", "未読"], hold: ["b-hold", "保留"], read: ["b-read", "読んだ"]};
+const KIND_SHORT = {web: "🔍 Web検索", site: "🔍 サイト内検索", list: "一覧ページ", top: "トップページ"};
+function kindHTML(it, cls){
+  const k = classify(it); if (k === "work") return "";
+  return `<span class="${cls}" data-act="kind" data-k="${k}">${KIND_SHORT[k]}${isSearch(k) ? `（${esc(domainOf(it.url))}）` : ""}</span>`;
+}
+function renderKindSelect(){
+  const n = {}; let all = 0;
+  for (const it of items){
+    if (status === "star" ? !it.star : (status !== "all" && it.status !== status)) continue;
+    const k = classify(it); n[k] = (n[k] || 0) + 1; all++;
+  }
+  const opt = (v, label, cnt) => `<option value="${v}" ${kindSel === v ? "selected" : ""}>${label}（${cnt}）</option>`;
+  $("#kind").innerHTML = opt("", "種類：すべて", all) +
+    opt("work", "作品", n.work || 0) +
+    opt("search", "探し中（検索ページ全部）", (n.web || 0) + (n.site || 0)) +
+    KINDS.slice(1).map(([k, l]) => opt(k, "　" + l, n[k] || 0)).join("");
+}
 function rowHTML(it){
   const d = domainOf(it.url), badge = BADGE[it.status], sel = selected.has(it.id);
   return `<div class="item ${it.status === "read" ? "read" : ""} ${sel ? "sel" : ""}" data-id="${it.id}">
@@ -703,6 +773,7 @@ function rowHTML(it){
       ${whoHTML(it)}
       <div class="meta">
         <span class="badge ${badge[0]}">${badge[1]}</span>
+        ${kindHTML(it, "badge b-kind")}
         ${it.parody ? `<span class="tag" data-act="facet" data-f="parody" data-v="${esc(it.parody)}">${esc(it.parody)}</span>` : ""}
         <span class="tag" data-act="facet" data-f="domain" data-v="${esc(d)}">${esc(d)}</span>
         ${it.tags.map(t => `<span class="tag" data-act="facet" data-f="tag" data-v="${esc(t)}">#${esc(t)}</span>`).join("")}
@@ -727,6 +798,7 @@ function cardHTML(it){
     <div class="info">
       <a class="title" href="${esc(safeHref(it.url))}" target="_blank" rel="noopener noreferrer" data-act="open" title="${esc(it.title)}">${esc(displayTitle(it))}</a>
       ${whoHTML(it)}
+      ${kindHTML(it, "kindl")}
     </div>
     <div class="acts">
       <button class="ghost star ${it.star ? "on" : ""}" data-act="star">${it.star ? "★" : "☆"}</button>
@@ -770,6 +842,7 @@ $("#list").addEventListener("click", async e => {
   }
   if (act === "sel"){ actEl.checked ? selected.add(it.id) : selected.delete(it.id); row.classList.toggle("sel", actEl.checked); updateBulk(); return; }
   if (act === "facet"){ setFacet(actEl.dataset.f, actEl.dataset.v); return; }
+  if (act === "kind"){ kindSel = actEl.dataset.k; shown = PAGE; render(); window.scrollTo(0, 0); return; }
   if (act === "star"){ it.star = !it.star; await dbPut([it]); }
   else if (act === "toggle"){ await setStatus([it], it.status === "read" ? "unread" : "read"); toast(it.status === "read" ? "読んだにしました" : "未読に戻しました"); }
   else if (act === "hold"){ await setStatus([it], it.status === "hold" ? "unread" : "hold"); }
@@ -779,6 +852,7 @@ $("#list").addEventListener("click", async e => {
 $("#more").onclick = () => { shown += PAGE * 2; render(); };
 let qTimer; $("#q").addEventListener("input", () => { clearTimeout(qTimer); qTimer = setTimeout(() => { shown = PAGE; render(); }, 150); });
 $("#sort").onchange = () => { shown = PAGE; render(); };
+$("#kind").onchange = e => { kindSel = e.target.value; shown = PAGE; selected.clear(); render(); };
 $("#btnView").onclick = () => { settings.view = settings.view === "grid" ? "list" : "grid"; saveSettings(); render(); };
 $("#tabs").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
@@ -803,6 +877,12 @@ $("#bulkbar").addEventListener("click", async e => {
   if (k === "author"){
     const a = prompt("作者名（選択した全件に設定します）"); if (a === null) return;
     sel.forEach(i => i.author = a.trim()); await dbPut(sel);
+  }
+  if (k === "kind"){
+    const menu = KINDS.map(([v, l], i) => `${i + 1}: ${l}`).join("\n") + "\n0: 自動判定に戻す";
+    const a = prompt("種類を番号で選んでください\n" + menu); if (a === null) return;
+    const i = parseInt(a, 10); if (!(i >= 0 && i <= KINDS.length)) return;
+    sel.forEach(it => it.kind = i ? KINDS[i - 1][0] : ""); await dbPut(sel); toast(`${sel.length}件の種類を変更`);
   }
   if (k === "fetch"){ fetchMeta(sel, true); selected.clear(); render(); return; }
   if (k === "open"){
@@ -851,6 +931,8 @@ function openEdit(it){
   $("#edTitle").value = it.title; $("#edUrl").value = it.url; $("#edTags").value = it.tags.join(" ");
   $("#edAuthor").value = it.author; $("#edCircle").value = it.circle; $("#edParody").value = it.parody;
   $("#edCover").value = it.cover; $("#edMemo").value = it.memo; $("#edStatus").value = it.status;
+  $("#edKind").innerHTML = `<option value="">自動（${KIND_LABEL[autoKind(it.url)]}）</option>` + KINDS.map(([k, l]) => `<option value="${k}">${l}</option>`).join("");
+  $("#edKind").value = it.kind || "";
   showPreview(); dlgEdit.showModal();
 }
 $("#edParse").onclick = () => {
@@ -878,7 +960,7 @@ dlgEdit.addEventListener("close", async () => {
   if (normUrl(newUrl) !== normUrl(it.url) && byKey.has(normUrl(newUrl))){ toast("そのURLはすでに登録されています"); return; }
   Object.assign(it, {title: $("#edTitle").value.trim(), url: newUrl, tags: splitTags($("#edTags").value),
     author: $("#edAuthor").value.trim(), circle: $("#edCircle").value.trim(), parody: $("#edParody").value.trim(),
-    cover: $("#edCover").value.trim(), memo: $("#edMemo").value, status: $("#edStatus").value});
+    cover: $("#edCover").value.trim(), memo: $("#edMemo").value, status: $("#edStatus").value, kind: $("#edKind").value});
   await dbPut([it]); index(); render();
 });
 $("#edDelete").onclick = async () => {
@@ -1049,7 +1131,9 @@ $("#btnReparse").onclick = async () => {
 };
 /* ===================== 整理 ===================== */
 const CLEAN_CATS = [
-  {k: "search", label: "検索ページ（Googleなど）", def: true},
+  {k: "web",  label: "探し中（Google などで検索した結果）", def: false,
+   note: "まだ見つかっていない作品を探した跡です。残しておくと「種類 → 探し中」で一覧できます。"},
+  {k: "site", label: "探し中（同人誌サイト内で検索した結果）", def: false},
   {k: "top",    label: "サイトのトップページ", def: true},
   {k: "list",   label: "一覧ページ（タグ・作者・ランキングなど）", def: false,
    note: "作者ページなど「あとでこの人の作品を探す」つもりで残したものも含まれます。中身を見てから決めてください。"},
