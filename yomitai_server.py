@@ -138,13 +138,16 @@ def names_from_ld(obj):
 
 def get_meta(url):
     body, headers, final = http_get(url)
+    text = decode(body, headers)
     p = MetaParser()
-    p.feed(decode(body, headers))
+    p.feed(text)
+    gj = re.search(r'<h1[^>]*id="gj"[^>]*>(.*?)</h1>', text, re.S)
     m = p.meta
     image = m.get("og:image") or m.get("og:image:url") or m.get("twitter:image") or m.get("twitter:image:src") or m.get("image_src") or ""
     if not image:
         image = (p.bg or p.imgs or [""])[0]
-    title = m.get("og:title") or m.get("twitter:title") or p.title or ""
+    title = (html.unescape(re.sub(r"<[^>]+>", "", gj.group(1))).strip() if gj else "") \
+        or m.get("og:title") or m.get("twitter:title") or p.title or ""
     site = m.get("og:site_name") or ""
     # 「タイトル | サイト名」の サイト名 部分を除く
     if site and title.endswith(site):

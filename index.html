@@ -140,6 +140,10 @@
   .ixrow .c{color:var(--sub);font-size:12px;white-space:nowrap}
   .ixrow .c b{color:var(--accent)}
   .ixrow button{padding:0 6px;font-size:12px}
+  .cat{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:6px}
+  .cat label{color:var(--text);font-size:14px;display:flex;gap:8px;align-items:center}
+  .cat .smp{font-size:12px;color:var(--sub);max-height:30vh;overflow:auto;margin-top:6px;word-break:break-all}
+  .cat .smp div{padding:2px 0;border-bottom:1px solid var(--line)}
   @media (pointer:coarse){
     input[type=text],input[type=search],select,textarea{font-size:16px} /* iOSの自動ズーム防止 */
     .acts button{padding:8px 10px;font-size:17px}
@@ -293,6 +297,24 @@
   </form>
 </dialog>
 
+<!-- 整理 -->
+<dialog id="dlgClean">
+  <form method="dialog" class="dlg">
+    <h2>リストを整理</h2>
+    <p class="hint">URLの形から、作品ページではなさそうなものを見分けました。消したいものにチェックを入れてください。「中身」で該当するページを確認できます。</p>
+    <div id="cleanCats"></div>
+    <h3>サイトごとまとめて消す</h3>
+    <p class="hint">関係ないサイトがあればチェックしてください（件数の多い順）。</p>
+    <div id="cleanDomains" class="ixlist" style="max-height:32vh"></div>
+    <div class="row"><label><input type="checkbox" id="cleanBackup" checked> 削除の前に自動でバックアップを保存する</label></div>
+    <div class="row end">
+      <span id="cleanCount" class="hint" style="margin-right:auto"></span>
+      <button value="cancel">閉じる</button>
+      <button type="button" class="primary" id="cleanGo">選んだものを削除</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- 索引 -->
 <dialog id="dlgIndex">
   <form method="dialog" class="dlg">
@@ -366,6 +388,7 @@
     <div class="row"><label><input type="checkbox" id="optAutoRead"> 開いたら自動で「読んだ」にする</label></div>
     <div class="row">
       <button type="button" id="btnReparse">全件のタイトルから作者・サークルを分解し直す（空欄のみ）</button>
+      <button type="button" id="btnClean">🧹 関係ないページを整理</button>
       <button type="button" id="btnPurgeRead" style="color:var(--accent)">「読んだ」をすべて削除</button>
     </div>
     <div class="row end"><button value="close">閉じる</button></div>
@@ -432,6 +455,14 @@ function esc(s){ return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","
 function fmtDate(t){ const d = new Date(t); return `${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()}`; }
 function toast(msg, ms = 2400){ const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), ms); }
 function hue(d){ let h = 0; for (const c of d) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 55% 68%)`; }
+/* URL末尾が「作品名-12345.html」のような形なら、作品名の部分を仮タイトルにする */
+function slugTitle(path){
+  if (classifyPath(path) !== "work") return "";
+  const last = path.split("/").filter(Boolean).pop() || "";
+  let t = last.replace(/\.(html?|php)$/i, "").replace(/[-_]?\d{4,}$/, "").replace(/[-_]+/g, " ").trim();
+  t = t.replace(/\s+(japanese|english|chinese|korean)$/i, "");
+  return (/[a-z\u3040-\u30ff\u4e00-\u9fff]/i.test(t) && t.includes(" ") && t.length >= 6) ? t : "";
+}
 function prettyUrl(u){
   try{
     const x = new URL(u), host = x.host.replace(/^www\./, "");
@@ -439,7 +470,8 @@ function prettyUrl(u){
     if (q) return `🔍 ${q}（${host}）`;
     let path = x.pathname.replace(/\/+$/, "");
     try{ path = decodeURIComponent(path); }catch{}
-    return host + path;
+    const slug = slugTitle(path);
+    return slug ? `${slug}（${host}）` : host + path;
   }catch{ return u; }
 }
 /* 「タイトル | サイト名」「タイトル - E-Hentai Galleries」などの末尾のサイト名を除く */
@@ -447,12 +479,26 @@ function cleanTitle(t, u){
   t = (t || "").trim();
   const lab = (domainOf(u).split(".").slice(-2, -1)[0] || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
   if (lab.length < 3) return t;
+  t = t.replace(/\s+-\s+read online\b.*$/i, "").trim();
   for (let k = 0; k < 3; k++){
     const m = t.match(/^(.*\S)\s+[|｜\-–—]\s+([^|｜]*)$/);
     if (!m) break;
     if (m[2].replace(/[^a-z0-9]/gi, "").toLowerCase().includes(lab)) t = m[1].trim(); else break;
   }
   return t;
+}
+function classifyPath(path, host = "", search = ""){
+  path = path.toLowerCase();
+  if (/(^|\.)(google|bing|yahoo|duckduckgo|baidu|naver)\.[a-z.]+$/.test(host) || host.startsWith("search.")) return "search";
+  if (/[?&](q|f_search|search|keyword|query|word)=/.test(search) || /\/search/.test(path)) return "search";
+  if (path === "" || path === "/" || /^\/(index\.(html?|php))?$/.test(path)) return "top";
+  if (/\/(tag|tags|artist|artists|group|groups|series|character|characters|parody|parodies|category|categories|circle|circles|author|authors|type|language|uploader|popular|ranking|list|favorites?|watched)(\/|-|\.|$)/.test(path)
+      || /\/index-/.test(path) || (/^\/[a-z]+\/?$/.test(path) && !search) || /\/page\/\d+/.test(path)) return "list";
+  return "work";
+}
+function classify(it){
+  try{ const x = new URL(it.url); return classifyPath(x.pathname, x.host.replace(/^www\./, ""), x.search); }
+  catch{ return "work"; }
 }
 function safeHref(u){ return /^https?:\/\//i.test(u) ? u : "#"; }
 function index(){ byKey.clear(); for (const it of items) byKey.set(normUrl(it.url), it); }
@@ -946,12 +992,13 @@ $("#btnMenu").onclick = () => { $("#optAutoRead").checked = !!settings.autoRead;
 $("#optAutoRead").onchange = e => { settings.autoRead = e.target.checked; saveSettings(); };
 function download(name, text, type){
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([text], {type})); a.download = name; a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  a.href = URL.createObjectURL(new Blob([text], {type})); a.download = name;
+  a.style.display = "none"; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
 }
 const stamp = () => new Date().toISOString().slice(0, 10);
 function backup(){
-  download(`あとで読む_${stamp()}.json`, JSON.stringify({version: 2, yomi: settings.yomi, items}, null, 1), "application/json");
+  download(`yomitai_backup_${stamp()}.json`, JSON.stringify({version: 2, yomi: settings.yomi, items}, null, 1), "application/json");
   settings.lastBackup = Date.now(); saveSettings(); $("#backupBanner").hidden = true;
 }
 $("#btnExportJson").onclick = backup;
@@ -965,7 +1012,7 @@ $("#btnExportCsv").onclick = () => {
   const q = s => `"${String(s ?? "").replace(/"/g, '""')}"`;
   const rows = [["title", "author", "circle", "parody", "url", "cover", "status", "star", "tags", "memo", "added"],
     ...items.map(i => [i.title, i.author, i.circle, i.parody, i.url, i.cover, i.status, i.star ? 1 : 0, i.tags.join(" "), i.memo, new Date(i.added).toISOString()])];
-  download(`あとで読む_${stamp()}.csv`, "\ufeff" + rows.map(r => r.map(q).join(",")).join("\n"), "text/csv");
+  download(`yomitai_${stamp()}.csv`, "\ufeff" + rows.map(r => r.map(q).join(",")).join("\n"), "text/csv");
 };
 $("#btnExportTxt").onclick = async () => {
   const t = items.filter(i => i.status === "unread").map(i => i.url).join("\n");
@@ -1000,6 +1047,55 @@ $("#btnReparse").onclick = async () => {
   const ch = items.filter(it => applyParsed(it));
   await dbPut(ch); render(); toast(`${ch.length}件に作者・サークルを設定しました`);
 };
+/* ===================== 整理 ===================== */
+const CLEAN_CATS = [
+  {k: "search", label: "検索ページ（Googleなど）", def: true},
+  {k: "top",    label: "サイトのトップページ", def: true},
+  {k: "list",   label: "一覧ページ（タグ・作者・ランキングなど）", def: false,
+   note: "作者ページなど「あとでこの人の作品を探す」つもりで残したものも含まれます。中身を見てから決めてください。"},
+];
+let cleanState = {cats: new Set(), doms: new Set()};
+function openClean(){
+  cleanState = {cats: new Set(CLEAN_CATS.filter(c => c.def).map(c => c.k)), doms: new Set()};
+  const byCat = {}; for (const it of items){ const c = classify(it); (byCat[c] = byCat[c] || []).push(it); }
+  $("#cleanCats").innerHTML = CLEAN_CATS.map(c => {
+    const list = byCat[c.k] || [];
+    return `<div class="cat"><label><input type="checkbox" data-cat="${c.k}" ${cleanState.cats.has(c.k) ? "checked" : ""} ${list.length ? "" : "disabled"}>
+      <span style="flex:1">${c.label}</span><b>${list.length}件</b>
+      ${list.length ? `<button type="button" class="ghost" data-show="${c.k}">中身</button>` : ""}</label>
+      ${c.note ? `<div class="hint">${c.note}</div>` : ""}
+      <div class="smp" data-smp="${c.k}" hidden>${list.map(it => `<div>${esc(displayTitle(it))}</div>`).join("")}</div></div>`;
+  }).join("");
+  const dm = new Map(); for (const it of items){ const d = domainOf(it.url); dm.set(d, (dm.get(d) || 0) + 1); }
+  $("#cleanDomains").innerHTML = [...dm].sort((a, b) => b[1] - a[1]).map(([d, n]) =>
+    `<label class="ixrow"><input type="checkbox" data-dom="${esc(d)}"><span class="n">${esc(d)}</span><span class="c">${n}件</span></label>`).join("");
+  updateCleanCount();
+  $("#dlgMenu").close(); $("#dlgClean").showModal();
+}
+function cleanTargets(){ return items.filter(it => cleanState.cats.has(classify(it)) || cleanState.doms.has(domainOf(it.url))); }
+function updateCleanCount(){ const n = cleanTargets().length; $("#cleanCount").textContent = `削除対象 ${n}件`; $("#cleanGo").disabled = !n; }
+$("#dlgClean").addEventListener("change", e => {
+  const t = e.target;
+  if (t.dataset.cat) t.checked ? cleanState.cats.add(t.dataset.cat) : cleanState.cats.delete(t.dataset.cat);
+  if (t.dataset.dom) t.checked ? cleanState.doms.add(t.dataset.dom) : cleanState.doms.delete(t.dataset.dom);
+  updateCleanCount();
+});
+$("#cleanCats").addEventListener("click", e => {
+  const b = e.target.closest("[data-show]"); if (!b) return;
+  e.preventDefault();
+  const box = document.querySelector(`[data-smp="${b.dataset.show}"]`); box.hidden = !box.hidden;
+});
+$("#btnClean").onclick = openClean;
+$("#cleanGo").onclick = async () => {
+  const del = cleanTargets(); if (!del.length) return;
+  if (!confirm(`${del.length}件を削除します。よろしいですか？`)) return;
+  if ($("#cleanBackup").checked) backup();
+  await dbDel(del.map(i => i.id));
+  const ids = new Set(del.map(i => i.id));
+  items = items.filter(i => !ids.has(i.id)); index(); selected.clear();
+  $("#dlgClean").close(); render(); toast(`${del.length}件を削除しました`, 3000);
+};
+
 $("#btnPurgeRead").onclick = async () => {
   const r = items.filter(i => i.status === "read"); if (!r.length) return toast("「読んだ」はありません");
   if (!confirm(`「読んだ」${r.length}件を削除します。`)) return;
@@ -1031,7 +1127,8 @@ function pageCode(mode){
     `var i=m('meta[property="og:image"]')||m('meta[property="og:image:url"]')||m('meta[name="twitter:image"]');` +
     `if(!i){var b=0;document.querySelectorAll('img').forEach(function(g){var r=g.getBoundingClientRect(),c=g.currentSrc||g.src,z=r.width*r.height;if(z>b&&r.width>=80&&r.height>=80&&r.top<innerHeight*2&&/^https?:/.test(c)&&!/logo|icon|avatar|banner|sprite/i.test(c)){b=z;i=c}})}` +
     `try{if(i)i=new URL(i,location.href).href}catch(e){}` +
-    `var p=new URLSearchParams({add:location.href,title:m('meta[property="og:title"]')||document.title,img:i,author:a}).toString();` +
+    `var jt=document.querySelector('#gj');jt=jt?jt.textContent.trim():'';` +
+    `var p=new URLSearchParams({add:location.href,title:jt||m('meta[property="og:title"]')||document.title,img:i,author:a}).toString();` +
     `${finish}})()`;
 }
 function setupFromPage(){
