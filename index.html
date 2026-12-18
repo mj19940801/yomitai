@@ -1,0 +1,1083 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#16171b">
+<title>あとで読む</title>
+<style>
+  :root{
+    --bg:#16171b; --panel:#1f2026; --panel2:#272830; --line:#33343d;
+    --text:#e8e8ec; --sub:#9a9bab; --accent:#ff7a93; --accent2:#7ab8ff;
+    --ok:#6fd49a; --warn:#f2c45a; --radius:10px;
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  a.cover,a:has(>.fav),a:has(>.thumb){text-decoration:none}
+  html,body{margin:0;background:var(--bg);color:var(--text);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif}
+  a{color:var(--accent2)}
+  button,input,select,textarea{font:inherit;color:inherit}
+  button{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer}
+  button:hover{border-color:#555}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#1a0a0e;font-weight:600}
+  button.ghost{background:none;border-color:transparent;color:var(--sub);padding:4px 8px}
+  button.ghost:hover{color:var(--text)}
+  button:disabled{opacity:.4;cursor:default}
+  input[type=text],input[type=search],select,textarea{
+    background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px;outline:none}
+  input:focus,select:focus,textarea:focus{border-color:var(--accent2)}
+  header{position:sticky;top:0;z-index:10;background:rgba(22,23,27,.94);backdrop-filter:blur(8px);
+    border-bottom:1px solid var(--line);padding:10px 16px;padding-top:max(10px,env(safe-area-inset-top))}
+  .wrap{max-width:1200px;margin:0 auto}
+  .top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  h1{font-size:17px;margin:0 8px 0 0;letter-spacing:.02em}
+  .stats{color:var(--sub);font-size:12px}
+  .stats b{color:var(--text);font-weight:600}
+  .chip{display:inline-flex;gap:4px;align-items:center;background:rgba(122,184,255,.15);color:var(--accent2);
+    border-radius:999px;padding:1px 10px;margin-left:6px;cursor:pointer;font-size:12px}
+  .spacer{flex:1}
+  .filters{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .filters input[type=search]{flex:1;min-width:180px}
+  .tabs{display:flex;gap:4px;margin-top:10px;overflow-x:auto;scrollbar-width:none}
+  .tabs button{border-radius:999px;font-size:13px;white-space:nowrap}
+  .tabs button.on{background:var(--text);color:var(--bg);border-color:var(--text)}
+  .tabs .sep{width:1px;background:var(--line);margin:4px 4px;flex:none}
+  main{padding:12px 16px 120px}
+  .bulkbar{display:none;gap:8px;align-items:center;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);
+    border-radius:var(--radius);padding:8px 12px;margin-bottom:10px}
+  .bulkbar.show{display:flex}
+  .progress{display:none;gap:10px;align-items:center;background:var(--panel);border:1px solid var(--accent2);
+    border-radius:var(--radius);padding:8px 12px;margin-bottom:10px;font-size:13px}
+  .progress.show{display:flex}
+  .progress .bar{flex:1;height:6px;background:var(--panel2);border-radius:3px;overflow:hidden}
+  .progress .bar i{display:block;height:100%;background:var(--accent2);width:0}
+
+  /* list view */
+  .list{display:flex;flex-direction:column;gap:6px}
+  .item{display:flex;gap:10px;align-items:flex-start;background:var(--panel);border:1px solid var(--line);
+    border-radius:var(--radius);padding:10px 12px;position:relative}
+  .item.read{opacity:.55}
+  .item.sel{border-color:var(--accent2)}
+  .item input[type=checkbox]{margin-top:4px;width:16px;height:16px;accent-color:var(--accent2);flex:none}
+  .thumb{width:54px;height:72px;border-radius:5px;flex:none;object-fit:cover;background:var(--panel2);display:block}
+  .fav{width:54px;height:72px;border-radius:5px;flex:none;display:grid;place-items:center;font-size:20px;font-weight:700;color:#111}
+  .body{flex:1;min-width:0}
+  .title{font-weight:600;color:var(--text);text-decoration:none;word-break:break-all;display:block}
+  .title:visited{color:#c9b6e8}
+  .who{font-size:12.5px;color:#d8c9ff;margin-top:1px}
+  .who span{cursor:pointer}
+  .who span:hover{text-decoration:underline}
+  .url{color:var(--sub);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .meta{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:4px;font-size:12px;color:var(--sub)}
+  .tag{background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:0 8px;cursor:pointer}
+  .tag:hover{border-color:var(--accent2)}
+  .badge{border-radius:4px;padding:0 6px;font-size:11px;font-weight:600}
+  .b-unread{background:rgba(255,122,147,.15);color:var(--accent)}
+  .b-hold{background:rgba(242,196,90,.15);color:var(--warn)}
+  .b-read{background:rgba(111,212,154,.15);color:var(--ok)}
+  .memo{font-size:12px;color:#c8c8d0;margin-top:4px;white-space:pre-wrap}
+  .acts{display:flex;gap:2px;flex:none;align-items:center}
+  .acts button{padding:4px 7px;font-size:15px;line-height:1}
+  .star.on{color:var(--warn)}
+
+  /* grid view */
+  .list.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;
+    display:flex;flex-direction:column;position:relative}
+  .card.read{opacity:.5}
+  .card.sel{border-color:var(--accent2);box-shadow:0 0 0 2px var(--accent2)}
+  .card .cover{aspect-ratio:3/4;background:#0e0f12;display:block;position:relative}
+  .card .cover img{width:100%;height:100%;object-fit:contain;display:block}
+  .card .cover .fav{width:100%;height:100%;border-radius:0;font-size:42px}
+  .card .cb{position:absolute;top:6px;left:6px;width:18px;height:18px;accent-color:var(--accent2);z-index:2}
+  .card .st{position:absolute;top:6px;right:6px;z-index:2}
+  .card .info{padding:7px 9px 4px;flex:1;min-width:0}
+  .card .title{font-size:12.5px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .card .who{font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .card .acts{justify-content:space-between;padding:0 4px 4px}
+
+  .more{display:block;margin:14px auto;padding:10px 24px}
+  .empty{color:var(--sub);text-align:center;padding:60px 20px}
+  dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;
+    padding:0;width:min(680px,94vw);max-height:90vh}
+  dialog::backdrop{background:rgba(0,0,0,.6)}
+  .dlg{padding:18px;display:flex;flex-direction:column;gap:10px}
+  .dlg h2{margin:0;font-size:16px}
+  .dlg h3{margin:6px 0 0;font-size:13px;color:var(--sub)}
+  .dlg textarea{width:100%;min-height:200px;resize:vertical;font-size:12px;font-family:ui-monospace,Menlo,monospace}
+  .dlg .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .dlg .row.end{justify-content:flex-end}
+  .dlg label{font-size:12px;color:var(--sub)}
+  .dlg input[type=text]{width:100%}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .edtop{display:flex;gap:12px}
+  .edtop img{width:96px;height:128px;object-fit:contain;background:#0e0f12;border-radius:6px;flex:none}
+  .edtop .f{flex:1;display:flex;flex-direction:column;gap:8px}
+  .hint{font-size:12px;color:var(--sub);line-height:1.6}
+  .hint code{background:var(--panel2);padding:1px 5px;border-radius:4px}
+  .bml{display:inline-block;background:var(--accent);color:#1a0a0e;font-weight:600;padding:4px 12px;border-radius:8px;text-decoration:none}
+  .toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);
+    background:var(--text);color:var(--bg);padding:8px 16px;border-radius:999px;font-weight:600;
+    opacity:0;transition:opacity .2s;pointer-events:none;z-index:100;max-width:90vw}
+  .toast.show{opacity:1}
+
+  /* index (作者/サークル/原作/サイト) */
+  #dlgIndex{width:min(760px,96vw)}
+  .ixtabs{display:flex;gap:4px;flex-wrap:wrap}
+  .ixtabs button.on{background:var(--text);color:var(--bg)}
+  .jump{display:flex;gap:2px;flex-wrap:wrap}
+  .jump button{padding:2px 8px;font-size:12px;min-width:30px}
+  .ixlist{max-height:55vh;overflow:auto;display:flex;flex-direction:column;gap:2px;padding-right:4px}
+  .ixhead{position:sticky;top:0;background:var(--panel);font-weight:700;color:var(--accent);padding:6px 2px 2px;border-bottom:1px solid var(--line);margin-top:6px}
+  .ixrow{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:6px;cursor:pointer}
+  .ixrow:hover{background:var(--panel2)}
+  .ixrow .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ixrow .y{color:var(--sub);font-size:11px;margin-left:6px}
+  .ixrow .c{color:var(--sub);font-size:12px;white-space:nowrap}
+  .ixrow .c b{color:var(--accent)}
+  .ixrow button{padding:0 6px;font-size:12px}
+  @media (pointer:coarse){
+    input[type=text],input[type=search],select,textarea{font-size:16px} /* iOSの自動ズーム防止 */
+    .acts button{padding:8px 10px;font-size:17px}
+    .item input[type=checkbox],.card .cb{width:22px;height:22px}
+    .card .acts{padding:0 2px 2px}
+  }
+  .banner{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:rgba(242,196,90,.12);border:1px solid var(--warn);
+    border-radius:var(--radius);padding:8px 12px;margin-bottom:10px;font-size:13px}
+  .added{position:fixed;inset:0;z-index:200;background:var(--bg);display:grid;place-items:center;text-align:center;padding:24px}
+  .added .big{font-size:44px}
+  .added p{color:var(--sub)}
+  @media (max-width:600px){
+    .acts .wide{display:none}
+    main{padding:10px 10px 120px}
+    header{padding-left:10px;padding-right:10px}
+    .list.grid{grid-template-columns:repeat(auto-fill,minmax(115px,1fr));gap:8px}
+    .grid2{grid-template-columns:1fr}
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="top">
+      <h1>📚 あとで読む</h1>
+      <span class="stats" id="stats"></span>
+      <span class="spacer"></span>
+      <button class="primary" id="btnAdd">＋ 追加</button>
+      <button id="btnView" title="表示切替（表紙 / リスト）">▦</button>
+      <button id="btnRandom" title="未読からランダムに1件開く">🎲</button>
+      <button id="btnMenu" title="設定・データ管理">⋯</button>
+    </div>
+    <div class="filters">
+      <input type="search" id="q" placeholder="検索（タイトル・作者・サークル・タグ・メモ）  #タグ  site:ドメイン">
+      <select id="sort">
+        <option value="added_desc">追加が新しい順</option>
+        <option value="added_asc">追加が古い順</option>
+        <option value="author">作者 あいうえお順</option>
+        <option value="circle">サークル あいうえお順</option>
+        <option value="title">タイトル あいうえお順</option>
+        <option value="domain">サイト順</option>
+        <option value="star">★優先</option>
+      </select>
+    </div>
+    <div class="tabs" id="tabs">
+      <button data-st="unread" class="on">未読</button>
+      <button data-st="hold">保留</button>
+      <button data-st="read">読んだ</button>
+      <button data-st="star">★</button>
+      <button data-st="all">すべて</button>
+      <span class="sep"></span>
+      <button data-ix="author">作者 あ〜ん</button>
+      <button data-ix="circle">サークル</button>
+      <button data-ix="parody">原作</button>
+      <button data-ix="domain">サイト</button>
+      <button data-ix="tag">タグ</button>
+      <button data-nocover="1">表紙なし</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="banner" id="backupBanner" hidden>
+    <span style="flex:1">💾 しばらくバックアップしていません。iPhoneのSafariは長く開かないサイトの保存データを消すことがあるので、ときどき保存しておくと安心です。</span>
+    <button class="primary" id="bannerBackup">今すぐバックアップ</button>
+    <button class="ghost" id="bannerLater">あとで</button>
+  </div>
+  <div class="progress" id="progress">
+    <span id="progText"></span><div class="bar"><i id="progBar"></i></div>
+    <button class="ghost" id="progStop">停止</button>
+  </div>
+  <div class="bulkbar" id="bulkbar">
+    <span id="selCount"></span>
+    <button data-bulk="read">読んだ</button>
+    <button data-bulk="unread">未読に戻す</button>
+    <button data-bulk="hold">保留</button>
+    <button data-bulk="tag">タグ追加</button>
+    <button data-bulk="author">作者を設定</button>
+    <button data-bulk="fetch" class="needs-helper">表紙・情報を取得</button>
+    <button data-bulk="open">まとめて開く</button>
+    <button data-bulk="delete">削除</button>
+    <span class="spacer"></span>
+    <button class="ghost" data-bulk="all">表示中を全選択</button>
+    <button class="ghost" data-bulk="none">解除</button>
+  </div>
+  <div class="list" id="list"></div>
+  <button class="more" id="more" hidden></button>
+</main>
+
+<!-- 追加 -->
+<dialog id="dlgAdd">
+  <form method="dialog" class="dlg">
+    <h2>URLをまとめて追加</h2>
+    <textarea id="addText" placeholder="URLを貼り付け（何行でもOK。文章にURLが混ざっていても抽出します）&#10;&#10;https://example.com/works/123&#10;[サークル (作者)] タイトル (原作)	https://example.com/works/456"></textarea>
+    <div class="row">
+      <label style="flex:1">タグ（任意・スペース区切り）<input type="text" id="addTags" placeholder="例: 新刊 イベント名"></label>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="addFetch" checked> 追加後に表紙・作者を自動取得する</label>
+      <span class="hint helper-off-note">（補助プログラム起動中のみ）</span>
+    </div>
+    <div class="row">
+      <input type="file" id="addFile" accept=".html,.htm,.txt,.csv" hidden>
+      <button type="button" id="btnPickFile">ファイルから読み込む</button>
+      <span class="hint">Safariのブックマーク書き出し（.html）・テキスト</span>
+    </div>
+    <p class="hint">
+      <b>Safariのタブを一気に移す方法</b><br>
+      iPhone：タブ一覧でタブグループ名を長押し →「<b>リンクをコピー</b>」→ ここに貼り付け<br>
+      重複したURLは自動でスキップします。
+    </p>
+    <div class="row end">
+      <span id="addPreview" class="hint" style="margin-right:auto"></span>
+      <button value="cancel">キャンセル</button>
+      <button class="primary" id="btnAddGo" value="default">追加</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 編集 -->
+<dialog id="dlgEdit">
+  <form method="dialog" class="dlg">
+    <h2>編集</h2>
+    <div class="edtop">
+      <img id="edPreview" alt="">
+      <div class="f">
+        <label>タイトル<input type="text" id="edTitle"></label>
+        <label>URL<input type="text" id="edUrl"></label>
+      </div>
+    </div>
+    <div class="grid2">
+      <label>作者（複数は「、」区切り）<input type="text" id="edAuthor"></label>
+      <label>サークル<input type="text" id="edCircle"></label>
+      <label>原作・ジャンル<input type="text" id="edParody"></label>
+      <label>タグ（スペース区切り）<input type="text" id="edTags"></label>
+    </div>
+    <label>表紙画像のURL（画像を右クリック/長押し →「画像アドレスをコピー」で貼り付け）<input type="text" id="edCover"></label>
+    <label>メモ<textarea id="edMemo" style="min-height:70px;font-family:inherit;font-size:13px"></textarea></label>
+    <div class="row">
+      <label>状態 <select id="edStatus">
+        <option value="unread">未読</option><option value="hold">保留</option><option value="read">読んだ</option>
+      </select></label>
+      <button type="button" id="edFetch" class="needs-helper">ページから再取得</button>
+      <button type="button" id="edParse">タイトルから作者を分解</button>
+    </div>
+    <div class="row end">
+      <button type="button" id="edDelete" style="margin-right:auto;color:var(--accent)">削除</button>
+      <button value="cancel">キャンセル</button>
+      <button class="primary" value="save">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 索引 -->
+<dialog id="dlgIndex">
+  <form method="dialog" class="dlg">
+    <div class="row"><h2 id="ixTitle" style="flex:1">作者一覧</h2>
+      <label><input type="checkbox" id="ixUnreadOnly" checked> 未読があるものだけ</label></div>
+    <div class="ixtabs" id="ixTabs">
+      <button type="button" data-f="author">作者</button>
+      <button type="button" data-f="circle">サークル</button>
+      <button type="button" data-f="parody">原作</button>
+      <button type="button" data-f="domain">サイト</button>
+      <button type="button" data-f="tag">タグ</button>
+    </div>
+    <input type="search" id="ixQ" placeholder="名前で絞り込み">
+    <div class="jump" id="ixJump"></div>
+    <div class="ixlist" id="ixList"></div>
+    <p class="hint">漢字の名前は読みが分からないため「漢字・他」に入ります。✎ で<b>よみ</b>（ひらがな）を付けると、あいうえお順の正しい位置に並びます。</p>
+    <div class="row end"><button value="close">閉じる</button></div>
+  </form>
+</dialog>
+
+<!-- メニュー -->
+<dialog id="dlgMenu">
+  <form method="dialog" class="dlg">
+    <h2>設定・データ管理</h2>
+
+    <h3>見ているページを表紙つきで追加</h3>
+    <div id="fromPageOn" hidden>
+      <p class="hint"><b>方法1：ブックマークレット</b>（おすすめ・元のページに自動で戻ります）<br>
+        ① 下の「コードをコピー」を押す<br>
+        ② Safariで適当なページを開き、共有ボタン →「ブックマークを追加」→ 保存先「お気に入り」で保存<br>
+        ③ ブックマーク一覧（📖）→「編集」→ いま作ったブックマークをタップ → 名前を「あとで読む」に、<b>アドレス欄を全部消してコピーしたコードを貼り付け</b> →「完了」<br>
+        <b>使い方：</b>読みたいページでアドレスバーをタップ → お気に入りの「あとで読む」をタップ。<br>
+        登録済みのURLなら、まだない表紙・作者だけ追加されます。</p>
+      <div class="row">
+        <button type="button" id="copyBml">コードをコピー</button>
+        <a class="bml" id="bml" href="#">📚 あとで読む</a><span class="hint">← パソコンはこれをブックマークバーへドラッグ</span>
+      </div>
+      <p class="hint" style="margin-top:10px"><b>方法2：共有メニューから（ショートカットApp）</b><br>
+        ① ショートカットAppで「＋」→ アクション「<b>WebページでJavaScriptを実行</b>」を追加。中のコードを全部消して、下の「JSをコピー」の内容を貼り付け<br>
+        ② 続けてアクション「<b>URLを開く</b>」を追加（入力は自動で「JavaScriptの結果」になります）<br>
+        ③ 画面下の ⓘ →「<b>共有シートに表示</b>」をオン、名前を「あとで読む」に<br>
+        <b>使い方：</b>Safariの共有ボタン →「あとで読む」</p>
+      <div class="row"><button type="button" id="copySc">JSをコピー</button></div>
+    </div>
+    <p class="hint" id="fromPageOff">このページをネット上（https）に置いて開くと、ここに追加の方法が表示されます。</p>
+
+    <h3>登録済みのものの表紙をまとめて取得（パソコン）</h3>
+    <div id="helperOn" hidden>
+      <p class="hint">✅ 補助プログラムに接続しています。取得したあと「バックアップ」→ iPhoneで「バックアップから復元」すると、iPhone側にも表紙が入ります。</p>
+      <div class="row">
+        <button type="button" id="btnFetchAll">まだ表紙がないものを全部取得</button>
+        <button type="button" id="btnFetchRetry">取得に失敗したものを再試行</button>
+      </div>
+    </div>
+    <div id="helperOff">
+      <p class="hint">iPhone単体では、ブラウザの制限で登録済みのURLの表紙をまとめて取ることはできません。<br>
+      ・<b>少しずつ：</b>「表紙なし」で絞り込み → 開く → ブックマークレット<br>
+      ・<b>まとめて：</b>iPhoneで「バックアップ」→ Windowsで <code>start.bat</code> を起動して開いたページで「復元」→「まだ表紙がないものを全部取得」→「バックアップ」→ iPhoneで「復元」</p>
+    </div>
+
+    <h3>データ</h3>
+    <p class="hint">データはこの端末のブラウザの中だけに保存されます（外部には送信しません）。iPhoneのSafariは、長いあいだ開かなかったサイトの保存データを消すことがあるので、ときどき<b>バックアップ</b>（「ファイル」Appに保存）してください。</p>
+    <div class="row">
+      <button type="button" id="btnExportJson">バックアップ（JSON）</button>
+      <button type="button" id="btnImportJson">バックアップから復元</button>
+      <input type="file" id="importFile" accept=".json" hidden>
+      <button type="button" id="btnExportCsv">CSVで書き出し</button>
+      <button type="button" id="btnExportTxt">未読URLをコピー</button>
+    </div>
+    <h3>その他</h3>
+    <div class="row"><label><input type="checkbox" id="optAutoRead"> 開いたら自動で「読んだ」にする</label></div>
+    <div class="row">
+      <button type="button" id="btnReparse">全件のタイトルから作者・サークルを分解し直す（空欄のみ）</button>
+      <button type="button" id="btnPurgeRead" style="color:var(--accent)">「読んだ」をすべて削除</button>
+    </div>
+    <div class="row end"><button value="close">閉じる</button></div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+/* ===================== Storage (IndexedDB) ===================== */
+const DB_NAME = "yomitai", STORE = "items";
+let db;
+function openDB(){
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(DB_NAME, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(STORE, {keyPath: "id"});
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+function dbAll(){ return new Promise((res, rej) => { const r = db.transaction(STORE).objectStore(STORE).getAll(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+function dbPut(list){
+  return new Promise((res, rej) => {
+    const t = db.transaction(STORE, "readwrite"), s = t.objectStore(STORE);
+    for (const it of list) s.put(it);
+    t.oncomplete = res; t.onerror = () => rej(t.error);
+  });
+}
+function dbDel(ids){
+  return new Promise((res, rej) => {
+    const t = db.transaction(STORE, "readwrite"), s = t.objectStore(STORE);
+    for (const id of ids) s.delete(id);
+    t.oncomplete = res; t.onerror = () => rej(t.error);
+  });
+}
+
+/* ===================== State ===================== */
+let items = [];
+const byKey = new Map();
+const PAGE = 100;
+let shown = PAGE, status = "unread", facet = null;   // facet = {f:"author", v:"名前"}
+const selected = new Set();
+const settings = Object.assign({view: "grid", autoRead: false, yomi: {}}, JSON.parse(localStorage.getItem("yomitai_settings") || "{}"));
+const saveSettings = () => localStorage.setItem("yomitai_settings", JSON.stringify(settings));
+let helper = false;   // 補助プログラム接続中
+
+const $ = s => document.querySelector(s);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const FIELD_LABEL = {author: "作者", circle: "サークル", parody: "原作", domain: "サイト", tag: "タグ", nocover: "表紙なし"};
+
+function normUrl(u){
+  try{
+    const x = new URL(u.trim());
+    x.hash = "";
+    [...x.searchParams.keys()].forEach(k => { if (/^(utm_|fbclid|gclid)/i.test(k)) x.searchParams.delete(k); });
+    return x.host.replace(/^www\./, "").toLowerCase() + x.pathname.replace(/\/+$/, "") + (x.search || "");
+  }catch{ return u.trim(); }
+}
+function domainOf(u){ try{ return new URL(u).host.replace(/^www\./, ""); }catch{ return ""; } }
+function splitTags(s){ return [...new Set((s || "").split(/[\s,、　]+/).map(t => t.replace(/^#/, "")).filter(Boolean))]; }
+function splitNames(s){ return [...new Set((s || "").split(/\s*[、,，\/／&＆]\s*/).map(x => x.trim()).filter(Boolean))]; }
+function esc(s){ return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function fmtDate(t){ const d = new Date(t); return `${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()}`; }
+function toast(msg, ms = 2400){ const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), ms); }
+function hue(d){ let h = 0; for (const c of d) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 55% 68%)`; }
+function safeHref(u){ return /^https?:\/\//i.test(u) ? u : "#"; }
+function index(){ byKey.clear(); for (const it of items) byKey.set(normUrl(it.url), it); }
+function fill(it){ // 古いデータに新フィールドを補う
+  for (const k of ["title", "author", "circle", "parody", "cover", "memo"]) if (typeof it[k] !== "string") it[k] = "";
+  if (!Array.isArray(it.tags)) it.tags = [];
+  return it;
+}
+
+/* ===================== あいうえお ===================== */
+const GYO = ["あ","か","さ","た","な","は","ま","や","ら","わ"];
+const GYO_OF = {};
+"あいうえおぁぃぅぇぉゔ".split("").forEach(c => GYO_OF[c] = "あ");
+"かきくけこゕゖ".split("").forEach(c => GYO_OF[c] = "か");
+"さしすせそ".split("").forEach(c => GYO_OF[c] = "さ");
+"たちつてとっ".split("").forEach(c => GYO_OF[c] = "た");
+"なにぬねの".split("").forEach(c => GYO_OF[c] = "な");
+"はひふへほ".split("").forEach(c => GYO_OF[c] = "は");
+"まみむめも".split("").forEach(c => GYO_OF[c] = "ま");
+"やゆよゃゅょ".split("").forEach(c => GYO_OF[c] = "や");
+"らりるれろ".split("").forEach(c => GYO_OF[c] = "ら");
+"わをんゎゐゑ".split("").forEach(c => GYO_OF[c] = "わ");
+function toHira(s){
+  return (s || "").normalize("NFKC").replace(/[\u30a1-\u30f6]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
+}
+function readingOf(name){ return toHira(settings.yomi[name] || name).replace(/^[\s「『【\[\(（〔"'”“・]+/, ""); }
+function groupOf(name){
+  const r = readingOf(name); if (!r) return "漢字・他";
+  const c0 = r[0], base = c0.normalize("NFD")[0];
+  if (GYO_OF[base]) return GYO_OF[base] + "行";
+  if (/[a-z]/i.test(c0)) return c0.toUpperCase();
+  if (/[0-9]/.test(c0)) return "0-9";
+  return "漢字・他";
+}
+const GROUP_ORDER = [...GYO.map(g => g + "行"), ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split(""), "0-9", "漢字・他"];
+const collator = new Intl.Collator("ja", {sensitivity: "base", numeric: true});
+function cmpName(a, b){
+  const ga = GROUP_ORDER.indexOf(groupOf(a)), gb = GROUP_ORDER.indexOf(groupOf(b));
+  return ga - gb || collator.compare(readingOf(a), readingOf(b));
+}
+
+/* ===================== タイトル分解 =====================
+   同人誌の定番表記:  (イベント) [サークル (作者)] タイトル (原作) [言語]  */
+function parseTitle(raw){
+  const r = {author: "", circle: "", parody: ""};
+  if (!raw) return r;
+  const t = raw.normalize("NFKC").replace(/【/g, "[").replace(/】/g, "]");
+  const m = t.match(/^\s*(?:\([^)]*\)\s*)?\[([^\]]+)\]\s*(.+?)\s*$/);
+  if (!m) return r;
+  const head = m[1].trim(), rest = m[2];
+  const hm = head.match(/^(.+?)\s*\((.+)\)\s*$/);
+  if (hm){ r.circle = hm[1].trim(); r.author = hm[2].trim(); } else r.author = head;
+  const pm = rest.replace(/(\s*\[[^\]]*\])+\s*$/, "").match(/\(([^()]+)\)\s*$/);
+  if (pm && pm.index > 0) r.parody = pm[1].trim();
+  return r;
+}
+function applyParsed(it, force){
+  const p = parseTitle(it.title);
+  let changed = false;
+  for (const k of ["author", "circle", "parody"]) if (p[k] && (force || !it[k])){ it[k] = p[k]; changed = true; }
+  return changed;
+}
+
+/* ===================== 入力の解析 ===================== */
+const URL_RE = /https?:\/\/[^\s<>"'）)\]]+/g;
+function parseText(text){
+  const out = [];
+  if (/<a\s[^>]*href=/i.test(text)){
+    const doc = new DOMParser().parseFromString(text, "text/html");
+    doc.querySelectorAll("a[href]").forEach(a => {
+      const href = a.getAttribute("href");
+      if (/^https?:/i.test(href)) out.push({url: href, title: a.textContent.trim()});
+    });
+    return out;
+  }
+  for (const line of text.split(/\r?\n/)){
+    const md = line.match(/^\s*\[(.*)\]\((https?:\/\/[^)\s]+)\)\s*$/);
+    if (md){ out.push({url: md[2], title: md[1].trim()}); continue; }
+    const urls = line.match(URL_RE);
+    if (!urls) continue;
+    if (urls.length === 1){
+      const rest = line.replace(urls[0], "").replace(/^[\s\t|,\-–—:：]+|[\s\t|,\-–—:：]+$/g, "").trim();
+      out.push({url: urls[0], title: rest});
+    } else urls.forEach(u => out.push({url: u, title: ""}));
+  }
+  return out;
+}
+function cleanUrl(u){ return u.replace(/[.,;、。]+$/, ""); }
+
+async function addEntries(entries, tags){
+  const now = Date.now(), fresh = [], seen = new Set();
+  let dup = 0;
+  entries.forEach((e, i) => {
+    const url = cleanUrl(e.url), k = normUrl(url);
+    if (byKey.has(k) || seen.has(k)){ dup++; return; }
+    seen.add(k);
+    const it = fill({id: uid(), url, title: e.title || "", cover: e.cover || "", author: e.author || "",
+      tags: [...tags], status: "unread", star: false, added: now + (entries.length - i)});
+    applyParsed(it);
+    fresh.push(it);
+  });
+  if (fresh.length){ await dbPut(fresh); items.push(...fresh); fresh.forEach(it => byKey.set(normUrl(it.url), it)); }
+  return {added: fresh.length, dup, fresh};
+}
+
+/* ===================== 絞り込み・並べ替え ===================== */
+function valuesOf(it, f){
+  if (f === "author") return splitNames(it.author);
+  if (f === "circle") return splitNames(it.circle);
+  if (f === "parody") return splitNames(it.parody);
+  if (f === "domain") return [domainOf(it.url)];
+  if (f === "tag") return it.tags;
+  return [];
+}
+function query(){
+  const raw = $("#q").value.trim().toLowerCase();
+  const tokens = raw ? raw.split(/\s+/) : [];
+  let list = items.filter(it => {
+    if (status === "star"){ if (!it.star) return false; }
+    else if (status !== "all" && it.status !== status) return false;
+    if (facet){ if (facet.f === "nocover"){ if (it.cover) return false; } else if (!valuesOf(it, facet.f).includes(facet.v)) return false; }
+    for (const t of tokens){
+      if (t.startsWith("#")){ if (!it.tags.some(g => g.toLowerCase() === t.slice(1))) return false; }
+      else if (t.startsWith("site:")){ if (!domainOf(it.url).includes(t.slice(5))) return false; }
+      else {
+        const hay = [it.title, it.url, it.author, it.circle, it.parody, it.tags.join(" "), it.memo].join(" ").toLowerCase();
+        if (!hay.includes(t)) return false;
+      }
+    }
+    return true;
+  });
+  const byName = f => (a, b) => {
+    const x = valuesOf(a, f)[0], y = valuesOf(b, f)[0];
+    if (!x && !y) return b.added - a.added; if (!x) return 1; if (!y) return -1;
+    return cmpName(x, y) || b.added - a.added;
+  };
+  const cmp = {
+    added_desc: (a, b) => b.added - a.added,
+    added_asc:  (a, b) => a.added - b.added,
+    author: byName("author"),
+    circle: byName("circle"),
+    title:  (a, b) => collator.compare(toHira(a.title || a.url), toHira(b.title || b.url)),
+    domain: (a, b) => domainOf(a.url).localeCompare(domainOf(b.url)) || b.added - a.added,
+    star:   (a, b) => (b.star - a.star) || b.added - a.added,
+  }[$("#sort").value];
+  return list.sort(cmp);
+}
+
+/* ===================== 表示 ===================== */
+let current = [];
+function render(){
+  current = query();
+  const c = {unread: 0, hold: 0, read: 0};
+  for (const it of items) c[it.status]++;
+  $("#stats").innerHTML = `未読 <b>${c.unread}</b> ・ 保留 <b>${c.hold}</b> ・ 読んだ <b>${c.read}</b>` +
+    (facet ? `<span class="chip" id="clrFacet">${FIELD_LABEL[facet.f]}${facet.v ? ": " + esc(facet.v) : ""} ✕</span>` : "");
+  const cf = $("#clrFacet"); if (cf) cf.onclick = () => { facet = null; shown = PAGE; render(); };
+
+  const el = $("#list");
+  el.classList.toggle("grid", settings.view === "grid");
+  $("#btnView").textContent = settings.view === "grid" ? "☰" : "▦";
+  if (!current.length){
+    el.innerHTML = `<div class="empty" style="grid-column:1/-1">${items.length ? "該当するページはありません" : "まだ何もありません。<br>「＋ 追加」からSafariのタブのURLを貼り付けてください。"}</div>`;
+  } else {
+    const fn = settings.view === "grid" ? cardHTML : rowHTML;
+    el.innerHTML = current.slice(0, shown).map(fn).join("");
+  }
+  const more = $("#more");
+  more.hidden = current.length <= shown;
+  more.textContent = `さらに表示（残り ${current.length - shown} 件）`;
+  updateBulk();
+}
+function coverHTML(it, cls){
+  const d = domainOf(it.url);
+  const ph = `<span class="fav" style="background:${hue(d)}">${esc((d[0] || "?").toUpperCase())}</span>`;
+  if (!it.cover) return ph;
+  return `<img class="${cls}" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" src="${esc(safeHref(it.cover))}" data-cover data-ref="${esc(it.url)}">`;
+}
+function whoHTML(it){
+  const parts = [];
+  if (it.circle) parts.push(splitNames(it.circle).map(n => `<span data-act="facet" data-f="circle" data-v="${esc(n)}">${esc(n)}</span>`).join("、"));
+  if (it.author) parts.push((it.circle ? "（" : "") + splitNames(it.author).map(n => `<span data-act="facet" data-f="author" data-v="${esc(n)}">${esc(n)}</span>`).join("、") + (it.circle ? "）" : ""));
+  return parts.length ? `<div class="who">${parts.join(" ")}</div>` : "";
+}
+function displayTitle(it){
+  // 一覧では [サークル (作者)] の部分を省いて見やすく
+  if (!it.title) return it.url;
+  if (it.author || it.circle){
+    const t = it.title.replace(/^\s*(?:[(（][^)）]*[)）]\s*)?[\[【][^\]】]+[\]】]\s*/, "");
+    return t || it.title;
+  }
+  return it.title;
+}
+const BADGE = {unread: ["b-unread", "未読"], hold: ["b-hold", "保留"], read: ["b-read", "読んだ"]};
+function rowHTML(it){
+  const d = domainOf(it.url), badge = BADGE[it.status], sel = selected.has(it.id);
+  return `<div class="item ${it.status === "read" ? "read" : ""} ${sel ? "sel" : ""}" data-id="${it.id}">
+    <input type="checkbox" ${sel ? "checked" : ""} data-act="sel">
+    <a href="${esc(safeHref(it.url))}" target="_blank" rel="noopener noreferrer" data-act="open">${coverHTML(it, "thumb")}</a>
+    <div class="body">
+      <a class="title" href="${esc(safeHref(it.url))}" target="_blank" rel="noopener noreferrer" data-act="open">${esc(displayTitle(it))}</a>
+      ${whoHTML(it)}
+      <div class="meta">
+        <span class="badge ${badge[0]}">${badge[1]}</span>
+        ${it.parody ? `<span class="tag" data-act="facet" data-f="parody" data-v="${esc(it.parody)}">${esc(it.parody)}</span>` : ""}
+        <span class="tag" data-act="facet" data-f="domain" data-v="${esc(d)}">${esc(d)}</span>
+        ${it.tags.map(t => `<span class="tag" data-act="facet" data-f="tag" data-v="${esc(t)}">#${esc(t)}</span>`).join("")}
+        <span>${fmtDate(it.added)}</span>
+      </div>
+      ${it.memo ? `<div class="memo">${esc(it.memo)}</div>` : ""}
+    </div>
+    <div class="acts">
+      <button class="ghost star ${it.star ? "on" : ""}" data-act="star" title="お気に入り">${it.star ? "★" : "☆"}</button>
+      <button class="ghost" data-act="toggle" title="${it.status === "read" ? "未読に戻す" : "読んだ"}">${it.status === "read" ? "↩︎" : "✓"}</button>
+      <button class="ghost wide" data-act="hold" title="保留">⏸</button>
+      <button class="ghost" data-act="edit" title="編集">✎</button>
+    </div>
+  </div>`;
+}
+function cardHTML(it){
+  const sel = selected.has(it.id), badge = BADGE[it.status];
+  return `<div class="card ${it.status === "read" ? "read" : ""} ${sel ? "sel" : ""}" data-id="${it.id}">
+    <input class="cb" type="checkbox" ${sel ? "checked" : ""} data-act="sel">
+    ${it.status !== "unread" ? `<span class="badge st ${badge[0]}">${badge[1]}</span>` : ""}
+    <a class="cover" href="${esc(safeHref(it.url))}" target="_blank" rel="noopener noreferrer" data-act="open">${coverHTML(it, "")}</a>
+    <div class="info">
+      <a class="title" href="${esc(safeHref(it.url))}" target="_blank" rel="noopener noreferrer" data-act="open" title="${esc(it.title)}">${esc(displayTitle(it))}</a>
+      ${whoHTML(it)}
+    </div>
+    <div class="acts">
+      <button class="ghost star ${it.star ? "on" : ""}" data-act="star">${it.star ? "★" : "☆"}</button>
+      <button class="ghost" data-act="toggle" title="${it.status === "read" ? "未読に戻す" : "読んだ"}">${it.status === "read" ? "↩︎" : "✓"}</button>
+      <button class="ghost wide" data-act="hold" title="保留">⏸</button>
+      <button class="ghost" data-act="edit" title="編集">✎</button>
+    </div>
+  </div>`;
+}
+// 表紙画像が読めない（直リンク禁止など）→ 補助プログラム経由で再挑戦 → だめなら頭文字
+document.addEventListener("error", e => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || !img.hasAttribute("data-cover")) return;
+  if (helper && !img.dataset.proxied){
+    img.dataset.proxied = "1";
+    img.src = `/api/img?url=${encodeURIComponent(img.getAttribute("src"))}&ref=${encodeURIComponent(img.dataset.ref || "")}`;
+    return;
+  }
+  const d = domainOf(img.dataset.ref || "");
+  const span = document.createElement("span");
+  span.className = "fav"; span.style.background = hue(d); span.textContent = (d[0] || "?").toUpperCase();
+  img.replaceWith(span);
+}, true);
+
+function updateBulk(){
+  $("#bulkbar").classList.toggle("show", selected.size > 0);
+  $("#selCount").textContent = `${selected.size} 件選択`;
+}
+const getItem = id => items.find(i => i.id === id);
+async function setStatus(list, st){ list.forEach(it => { it.status = st; if (st === "read") it.readAt = Date.now(); }); await dbPut(list); }
+function setFacet(f, v){ facet = {f, v}; shown = PAGE; selected.clear(); render(); window.scrollTo(0, 0); }
+
+/* ===================== 操作 ===================== */
+$("#list").addEventListener("click", async e => {
+  const actEl = e.target.closest("[data-act]"); if (!actEl) return;
+  const row = e.target.closest("[data-id]"), it = row && getItem(row.dataset.id);
+  const act = actEl.dataset.act;
+  if (act === "open"){
+    if (settings.autoRead && it.status !== "read"){ await setStatus([it], "read"); setTimeout(render, 300); }
+    return;
+  }
+  if (act === "sel"){ actEl.checked ? selected.add(it.id) : selected.delete(it.id); row.classList.toggle("sel", actEl.checked); updateBulk(); return; }
+  if (act === "facet"){ setFacet(actEl.dataset.f, actEl.dataset.v); return; }
+  if (act === "star"){ it.star = !it.star; await dbPut([it]); }
+  else if (act === "toggle"){ await setStatus([it], it.status === "read" ? "unread" : "read"); toast(it.status === "read" ? "読んだにしました" : "未読に戻しました"); }
+  else if (act === "hold"){ await setStatus([it], it.status === "hold" ? "unread" : "hold"); }
+  else if (act === "edit"){ openEdit(it); return; }
+  render();
+});
+$("#more").onclick = () => { shown += PAGE * 2; render(); };
+let qTimer; $("#q").addEventListener("input", () => { clearTimeout(qTimer); qTimer = setTimeout(() => { shown = PAGE; render(); }, 150); });
+$("#sort").onchange = () => { shown = PAGE; render(); };
+$("#btnView").onclick = () => { settings.view = settings.view === "grid" ? "list" : "grid"; saveSettings(); render(); };
+$("#tabs").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.ix){ openIndex(b.dataset.ix); return; }
+  if (b.dataset.nocover){ setFacet("nocover", ""); return; }
+  status = b.dataset.st; shown = PAGE; selected.clear();
+  document.querySelectorAll("#tabs button[data-st]").forEach(x => x.classList.toggle("on", x === b));
+  render();
+});
+
+/* まとめて操作 */
+$("#bulkbar").addEventListener("click", async e => {
+  const k = e.target.dataset.bulk; if (!k) return;
+  const sel = items.filter(i => selected.has(i.id));
+  if (k === "all"){ current.forEach(i => selected.add(i.id)); render(); return; }
+  if (k === "none"){ selected.clear(); render(); return; }
+  if (["read", "unread", "hold"].includes(k)){ await setStatus(sel, k); toast(`${sel.length}件を更新`); }
+  if (k === "tag"){
+    const t = splitTags(prompt("追加するタグ（スペース区切り）") || ""); if (!t.length) return;
+    sel.forEach(i => i.tags = [...new Set([...i.tags, ...t])]); await dbPut(sel);
+  }
+  if (k === "author"){
+    const a = prompt("作者名（選択した全件に設定します）"); if (a === null) return;
+    sel.forEach(i => i.author = a.trim()); await dbPut(sel);
+  }
+  if (k === "fetch"){ fetchMeta(sel, true); selected.clear(); render(); return; }
+  if (k === "open"){
+    if (sel.length > 20 && !confirm(`${sel.length}件をまとめて開きます。よろしいですか？`)) return;
+    sel.forEach(i => window.open(safeHref(i.url), "_blank", "noopener"));
+    if (settings.autoRead) await setStatus(sel, "read");
+    return render();
+  }
+  if (k === "delete"){
+    if (!confirm(`${sel.length}件を削除します。元に戻せません。`)) return;
+    await dbDel(sel.map(i => i.id)); const del = new Set(sel.map(i => i.id));
+    items = items.filter(i => !del.has(i.id)); index(); toast(`${sel.length}件を削除`);
+  }
+  selected.clear(); render();
+});
+
+/* 追加 */
+const dlgAdd = $("#dlgAdd");
+$("#btnAdd").onclick = () => { $("#addText").value = ""; $("#addPreview").textContent = ""; dlgAdd.showModal(); $("#addText").focus(); };
+$("#addText").addEventListener("input", () => {
+  const p = parseText($("#addText").value);
+  const newCount = new Set(p.map(e => normUrl(cleanUrl(e.url))).filter(k => !byKey.has(k))).size;
+  $("#addPreview").textContent = p.length ? `${p.length}件検出 → 新規 ${newCount}件` : "";
+});
+$("#btnPickFile").onclick = () => $("#addFile").click();
+$("#addFile").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  $("#addText").value = await f.text(); $("#addText").dispatchEvent(new Event("input")); e.target.value = "";
+};
+dlgAdd.addEventListener("close", async () => {
+  if (dlgAdd.returnValue !== "default") return;
+  const entries = parseText($("#addText").value);
+  if (!entries.length){ toast("URLが見つかりませんでした"); return; }
+  const r = await addEntries(entries, splitTags($("#addTags").value));
+  toast(`${r.added}件追加` + (r.dup ? `（重複${r.dup}件スキップ）` : ""));
+  render();
+  if (helper && $("#addFetch").checked && r.fresh.length) fetchMeta(r.fresh, false);
+});
+
+/* 編集 */
+const dlgEdit = $("#dlgEdit"); let editing = null;
+function showPreview(){ const u = $("#edCover").value.trim(); const im = $("#edPreview"); im.style.visibility = u ? "visible" : "hidden"; if (u) im.src = safeHref(u); }
+$("#edCover").addEventListener("input", showPreview);
+function openEdit(it){
+  editing = it;
+  $("#edTitle").value = it.title; $("#edUrl").value = it.url; $("#edTags").value = it.tags.join(" ");
+  $("#edAuthor").value = it.author; $("#edCircle").value = it.circle; $("#edParody").value = it.parody;
+  $("#edCover").value = it.cover; $("#edMemo").value = it.memo; $("#edStatus").value = it.status;
+  showPreview(); dlgEdit.showModal();
+}
+$("#edParse").onclick = () => {
+  const p = parseTitle($("#edTitle").value);
+  if (!p.author && !p.circle){ toast("「[サークル (作者)] タイトル」の形ではないようです"); return; }
+  if (p.author) $("#edAuthor").value = p.author;
+  if (p.circle) $("#edCircle").value = p.circle;
+  if (p.parody) $("#edParody").value = p.parody;
+};
+$("#edFetch").onclick = async () => {
+  toast("取得中…");
+  const m = await getMeta($("#edUrl").value.trim());
+  if (!m){ toast("取得できませんでした"); return; }
+  if (m.image) $("#edCover").value = m.image;
+  if (m.title) $("#edTitle").value = m.title;
+  const p = parseTitle(m.title || "");
+  const a = m.author || p.author; if (a) $("#edAuthor").value = a;
+  if (p.circle) $("#edCircle").value = p.circle;
+  if (p.parody) $("#edParody").value = p.parody;
+  showPreview(); toast("取得しました（保存で反映）");
+};
+dlgEdit.addEventListener("close", async () => {
+  if (dlgEdit.returnValue !== "save" || !editing) return;
+  const it = editing, newUrl = $("#edUrl").value.trim();
+  if (normUrl(newUrl) !== normUrl(it.url) && byKey.has(normUrl(newUrl))){ toast("そのURLはすでに登録されています"); return; }
+  Object.assign(it, {title: $("#edTitle").value.trim(), url: newUrl, tags: splitTags($("#edTags").value),
+    author: $("#edAuthor").value.trim(), circle: $("#edCircle").value.trim(), parody: $("#edParody").value.trim(),
+    cover: $("#edCover").value.trim(), memo: $("#edMemo").value, status: $("#edStatus").value});
+  await dbPut([it]); index(); render();
+});
+$("#edDelete").onclick = async () => {
+  if (!confirm("削除しますか？")) return;
+  await dbDel([editing.id]); items = items.filter(i => i !== editing); index(); dlgEdit.close(); render(); toast("削除しました");
+};
+
+/* ランダム */
+$("#btnRandom").onclick = () => {
+  const pool = (current.length && status !== "read") ? current.filter(i => i.status !== "read") : items.filter(i => i.status === "unread");
+  if (!pool.length){ toast("未読がありません"); return; }
+  const it = pool[Math.floor(Math.random() * pool.length)];
+  window.open(safeHref(it.url), "_blank", "noopener");
+  if (settings.autoRead) setStatus([it], "read").then(render);
+};
+
+/* ===================== 索引（作者・サークル…） ===================== */
+let ixField = "author";
+function openIndex(f){ ixField = f; $("#ixQ").value = ""; renderIndex(); $("#dlgIndex").showModal(); }
+function renderIndex(){
+  document.querySelectorAll("#ixTabs button").forEach(b => b.classList.toggle("on", b.dataset.f === ixField));
+  $("#ixTitle").textContent = FIELD_LABEL[ixField] + "一覧";
+  const unreadOnly = $("#ixUnreadOnly").checked, q = toHira($("#ixQ").value.trim().toLowerCase());
+  const m = new Map();
+  for (const it of items) for (const v of valuesOf(it, ixField)){
+    if (!v) continue;
+    const e = m.get(v) || {total: 0, unread: 0};
+    e.total++; if (it.status !== "read") e.unread++;
+    m.set(v, e);
+  }
+  let names = [...m.keys()].filter(n => (!unreadOnly || m.get(n).unread) && (!q || toHira(n.toLowerCase()).includes(q) || readingOf(n).includes(q)));
+  const kana = ixField !== "domain";
+  names.sort(kana ? cmpName : (a, b) => m.get(b).unread - m.get(a).unread || a.localeCompare(b));
+  let html = "", last = null; const groups = [];
+  for (const n of names){
+    if (kana){ const g = groupOf(n); if (g !== last){ last = g; groups.push(g); html += `<div class="ixhead" id="ix-${esc(g)}">${esc(g)}</div>`; } }
+    const e = m.get(n), y = settings.yomi[n];
+    html += `<div class="ixrow" data-v="${esc(n)}"><span class="n">${esc(n)}${y ? `<span class="y">${esc(y)}</span>` : ""}</span>
+      <span class="c">未読 <b>${e.unread}</b> / ${e.total}</span>
+      ${kana ? `<button type="button" class="ghost" data-yomi title="よみを設定">✎</button>` : ""}</div>`;
+  }
+  $("#ixList").innerHTML = html || `<p class="hint">${m.size ? "該当なし" : FIELD_LABEL[ixField] + "が登録された作品がまだありません。<br>タイトルが「[サークル (作者)] タイトル」の形なら自動で入ります。表紙・情報の取得や、編集画面からも設定できます。"}</p>`;
+  $("#ixJump").innerHTML = kana ? GROUP_ORDER.filter(g => groups.includes(g) || GYO.includes(g[0])).map(g =>
+    `<button type="button" data-g="${esc(g)}" ${groups.includes(g) ? "" : "disabled"}>${esc(g.replace("行", ""))}</button>`).join("") : "";
+}
+$("#ixTabs").onclick = e => { const b = e.target.closest("button"); if (b){ ixField = b.dataset.f; renderIndex(); } };
+$("#ixUnreadOnly").onchange = renderIndex;
+$("#ixQ").addEventListener("input", renderIndex);
+$("#ixJump").onclick = e => { const b = e.target.closest("button"); if (b) document.getElementById("ix-" + b.dataset.g)?.scrollIntoView({block: "start"}); };
+$("#ixList").onclick = e => {
+  const row = e.target.closest(".ixrow"); if (!row) return;
+  const n = row.dataset.v;
+  if (e.target.closest("[data-yomi]")){
+    const y = prompt(`「${n}」のよみ（ひらがな）`, settings.yomi[n] || "");
+    if (y === null) return;
+    if (y.trim()) settings.yomi[n] = y.trim(); else delete settings.yomi[n];
+    saveSettings(); renderIndex(); return;
+  }
+  $("#dlgIndex").close(); setFacet(ixField, n);
+};
+
+/* ===================== 表紙・情報の自動取得（補助プログラム） ===================== */
+async function getMeta(url){
+  try{
+    const r = await fetch(`/api/meta?url=${encodeURIComponent(url)}`);
+    if (!r.ok) return null;
+    return await r.json();
+  }catch{ return null; }
+}
+let fetchStop = false, fetching = false;
+async function fetchMeta(list, force){
+  if (!helper){ toast("補助プログラムが起動していません（⋯メニュー参照）"); return; }
+  if (fetching){ toast("取得中です。終わってから実行してください"); return; }
+  const todo = list.filter(it => force || !it.cover);
+  if (!todo.length){ toast("取得が必要なものはありません"); return; }
+  fetching = true; fetchStop = false;
+  let done = 0, ok = 0, pending = [];
+  $("#progress").classList.add("show");
+  const upd = () => { $("#progText").textContent = `表紙・情報を取得中 ${done}/${todo.length}（成功 ${ok}）`; $("#progBar").style.width = (done / todo.length * 100) + "%"; };
+  upd();
+  const flush = async () => { if (pending.length){ const p = pending; pending = []; await dbPut(p); render(); } };
+  let next = 0;
+  async function worker(){
+    while (!fetchStop && next < todo.length){
+      const it = todo[next++];
+      const m = await getMeta(it.url);
+      it.metaTried = Date.now();
+      if (m && (m.image || m.title || m.author)){
+        ok++; it.metaFailed = false;
+        if (m.image && (force || !it.cover)) it.cover = m.image;
+        if (m.title && (force || !it.title)) it.title = m.title;
+        if (m.author && (force || !it.author)) it.author = m.author;
+        applyParsed(it);
+      } else it.metaFailed = true;
+      pending.push(it); done++; upd();
+      if (pending.length >= 20) await flush();
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  await flush();
+  fetching = false;
+  $("#progress").classList.remove("show");
+  toast(`取得完了：成功 ${ok} / ${done}件` + (done - ok ? `（失敗分はブックマークレットか手入力で）` : ""), 4000);
+}
+$("#progStop").onclick = () => { fetchStop = true; };
+$("#btnFetchAll").onclick = () => { $("#dlgMenu").close(); fetchMeta(items.filter(i => !i.cover && !i.metaFailed), false); };
+$("#btnFetchRetry").onclick = () => { $("#dlgMenu").close(); fetchMeta(items.filter(i => i.metaFailed), true); };
+
+/* ===================== メニュー ===================== */
+$("#btnMenu").onclick = () => { $("#optAutoRead").checked = !!settings.autoRead; $("#dlgMenu").showModal(); };
+$("#optAutoRead").onchange = e => { settings.autoRead = e.target.checked; saveSettings(); };
+function download(name, text, type){
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], {type})); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const stamp = () => new Date().toISOString().slice(0, 10);
+function backup(){
+  download(`あとで読む_${stamp()}.json`, JSON.stringify({version: 2, yomi: settings.yomi, items}, null, 1), "application/json");
+  settings.lastBackup = Date.now(); saveSettings(); $("#backupBanner").hidden = true;
+}
+$("#btnExportJson").onclick = backup;
+$("#bannerBackup").onclick = backup;
+$("#bannerLater").onclick = () => { settings.backupSnooze = Date.now(); saveSettings(); $("#backupBanner").hidden = true; };
+function checkBackup(){
+  const DAY = 864e5, last = Math.max(settings.lastBackup || 0, settings.backupSnooze || 0, settings.firstUse || 0);
+  $("#backupBanner").hidden = !(items.length >= 20 && Date.now() - last > 7 * DAY);
+}
+$("#btnExportCsv").onclick = () => {
+  const q = s => `"${String(s ?? "").replace(/"/g, '""')}"`;
+  const rows = [["title", "author", "circle", "parody", "url", "cover", "status", "star", "tags", "memo", "added"],
+    ...items.map(i => [i.title, i.author, i.circle, i.parody, i.url, i.cover, i.status, i.star ? 1 : 0, i.tags.join(" "), i.memo, new Date(i.added).toISOString()])];
+  download(`あとで読む_${stamp()}.csv`, "\ufeff" + rows.map(r => r.map(q).join(",")).join("\n"), "text/csv");
+};
+$("#btnExportTxt").onclick = async () => {
+  const t = items.filter(i => i.status === "unread").map(i => i.url).join("\n");
+  try{ await navigator.clipboard.writeText(t); toast("未読URLをコピーしました"); }catch{ download("unread.txt", t, "text/plain"); }
+};
+$("#btnImportJson").onclick = () => $("#importFile").click();
+$("#importFile").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return; e.target.value = "";
+  try{
+    const data = JSON.parse(await f.text());
+    if (data.yomi){ settings.yomi = Object.assign({}, data.yomi, settings.yomi); saveSettings(); }
+    const incoming = (data.items || data).filter(i => i && i.url);
+    let added = 0, updated = 0; const toPut = [];
+    for (const raw of incoming){
+      const k = normUrl(raw.url), ex = byKey.get(k);
+      if (ex){
+        for (const f of ["title", "author", "circle", "parody", "cover", "memo"]) if (!ex[f] && raw[f]) ex[f] = raw[f];
+        ex.tags = [...new Set([...(ex.tags || []), ...(raw.tags || [])])];
+        ex.star = ex.star || !!raw.star;
+        if (raw.status === "read") ex.status = "read";
+        toPut.push(ex); updated++;
+      } else {
+        const it = fill({...raw, id: raw.id || uid(), status: ["unread", "hold", "read"].includes(raw.status) ? raw.status : "unread",
+          star: !!raw.star, added: raw.added || Date.now()});
+        items.push(it); byKey.set(k, it); toPut.push(it); added++;
+      }
+    }
+    await dbPut(toPut); render(); toast(`復元: 新規${added}件・統合${updated}件`);
+  }catch(err){ alert("読み込めませんでした: " + err.message); }
+};
+$("#btnReparse").onclick = async () => {
+  const ch = items.filter(it => applyParsed(it));
+  await dbPut(ch); render(); toast(`${ch.length}件に作者・サークルを設定しました`);
+};
+$("#btnPurgeRead").onclick = async () => {
+  const r = items.filter(i => i.status === "read"); if (!r.length) return toast("「読んだ」はありません");
+  if (!confirm(`「読んだ」${r.length}件を削除します。`)) return;
+  await dbDel(r.map(i => i.id)); items = items.filter(i => i.status !== "read"); index(); render(); toast(`${r.length}件削除`);
+};
+
+document.addEventListener("keydown", e => {
+  if (e.target.matches("input,textarea,select") || document.querySelector("dialog[open]")) return;
+  if (e.key === "/"){ e.preventDefault(); $("#q").focus(); }
+  if (e.key === "n"){ e.preventDefault(); $("#btnAdd").click(); }
+  if (e.key === "v"){ e.preventDefault(); $("#btnView").click(); }
+});
+
+function setHelper(on){
+  helper = on;
+  $("#helperOn").hidden = !on; $("#helperOff").hidden = on;
+  document.querySelectorAll(".needs-helper").forEach(b => b.hidden = !on);
+  document.querySelectorAll(".helper-off-note").forEach(b => b.hidden = on);
+}
+
+/* 見ているページから追加するコード（ブックマークレット / ショートカット共通） */
+function pageCode(mode){
+  const app = location.origin + location.pathname;
+  const finish = mode === "bml" ? `location.href=A+'?'+p+'&back=1'` : `completion(A+'?'+p)`;
+  return `(function(){var A='${app}';` +
+    `var m=function(s){var e=document.querySelector(s);return e?(e.getAttribute('content')||''):''};` +
+    `var a=m('meta[name="author"]');` +
+    `try{document.querySelectorAll('script[type="application/ld+json"]').forEach(function(s){var j=JSON.parse(s.textContent);[].concat(j['@graph']||j).forEach(function(x){if(!a&&x&&x.author){a=[].concat(x.author).map(function(v){return v.name||v}).join('、')}})})}catch(e){}` +
+    `var i=m('meta[property="og:image"]')||m('meta[property="og:image:url"]')||m('meta[name="twitter:image"]');` +
+    `try{if(i)i=new URL(i,location.href).href}catch(e){}` +
+    `var p=new URLSearchParams({add:location.href,title:m('meta[property="og:title"]')||document.title,img:i,author:a}).toString();` +
+    `${finish}})()`;
+}
+function setupFromPage(){
+  const ok = /^https?:$/.test(location.protocol);
+  $("#fromPageOn").hidden = !ok; $("#fromPageOff").hidden = ok;
+  if (ok) $("#bml").href = "javascript:" + encodeURIComponent(pageCode("bml"));
+}
+async function copyText(t, label){
+  try{ await navigator.clipboard.writeText(t); toast(label + "をコピーしました"); }
+  catch{ prompt("コピーできませんでした。下の文字を全選択してコピーしてください", t); }
+}
+$("#copyBml").onclick = () => copyText("javascript:" + encodeURIComponent(pageCode("bml")), "ブックマークレット");
+$("#copySc").onclick = () => copyText(pageCode("sc"), "JS");
+$("#bml").onclick = e => { e.preventDefault(); toast("パソコンでは、このボタンをブックマークバーにドラッグして登録します", 3500); };
+
+/* ?add=URL&title=&img=&author=(&back=1) で追加 */
+async function handleAddParam(){
+  const p = new URLSearchParams(location.search);
+  if (!p.get("add")) return;
+  const url = p.get("add"), ex = byKey.get(normUrl(url));
+  let msg;
+  if (ex){
+    let ch = false;
+    if (!ex.cover && p.get("img")){ ex.cover = p.get("img"); ch = true; }
+    if (!ex.author && p.get("author")){ ex.author = p.get("author"); ch = true; }
+    if (p.get("title") && (!ex.title || ex.title === ex.url)){ ex.title = p.get("title"); ch = true; }
+    if (applyParsed(ex)) ch = true;
+    if (ch) await dbPut([ex]);
+    msg = ch ? "表紙・情報を追加しました" : "すでに登録済みです";
+  } else {
+    await addEntries([{url, title: p.get("title") || "", cover: p.get("img") || "", author: p.get("author") || ""}], []);
+    msg = "追加しました";
+  }
+  const back = p.get("back") === "1";
+  history.replaceState(null, "", location.pathname);
+  render();
+  const ov = document.createElement("div");
+  ov.className = "added";
+  ov.innerHTML = `<div><div class="big">${msg === "すでに登録済みです" ? "📚" : "✅"}</div><h2>${esc(msg)}</h2>
+    <p>${back ? "元のページに戻ります…" : "このタブは閉じて大丈夫です"}</p>
+    <button class="primary" id="ovClose">${back ? "戻らずに一覧を見る" : "一覧を見る"}</button></div>`;
+  document.body.appendChild(ov);
+  let timer = back ? setTimeout(() => history.back(), 900) : null;
+  $("#ovClose").onclick = () => { clearTimeout(timer); ov.remove(); };
+}
+
+/* 別のタブで追加・変更されたものを、このタブに戻ったときに読み直す */
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState !== "visible" || !db || fetching || document.querySelector("dialog[open]")) return;
+  items = (await dbAll()).map(fill); index(); render();
+});
+window.addEventListener("pageshow", e => { if (e.persisted && db) document.dispatchEvent(new Event("visibilitychange")); });
+
+/* ===================== 起動 ===================== */
+(async () => {
+  db = await openDB();
+  items = (await dbAll()).map(fill);
+  index();
+  if (!settings.firstUse){ settings.firstUse = Date.now(); saveSettings(); }
+  setHelper(false);
+  setupFromPage();
+  render();
+  checkBackup();
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+  if (/^https?:$/.test(location.protocol) && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)){
+    try{ const r = await fetch("/api/ping"); setHelper(r.ok); }catch{ setHelper(false); }
+  }
+  await handleAddParam();
+})();
+</script>
+</body>
+</html>
