@@ -65,13 +65,15 @@ def http_get(url, referer=None, limit=3_000_000, accept="text/html,application/x
             body = zlib.decompress(body)
         return body, r.headers, r.geturl()
 
+BAD_IMG = re.compile(r"logo|icon|avatar|banner|sprite|\.svg|\.gif", re.I)
+
 class MetaParser(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.meta, self.ld, self.title = {}, [], ""
         self._in_title = self._in_ld = False
         self._buf = []
-        self.first_big_img = None
+        self.imgs, self.bg = [], []
     def handle_starttag(self, tag, attrs):
         a = {k.lower(): (v or "") for k, v in attrs}
         if tag == "meta":
@@ -84,6 +86,17 @@ class MetaParser(HTMLParser):
             self._in_ld, self._buf = True, []
         elif tag == "link" and a.get("rel", "").lower() == "image_src" and "image_src" not in self.meta:
             self.meta["image_src"] = a.get("href", "")
+        elif tag == "img":
+            src = a.get("data-src") or a.get("data-original") or a.get("src") or ""
+            w = a.get("width", "")
+            if src and not src.startswith("data:") and not BAD_IMG.search(src) and not (w.isdigit() and int(w) < 80):
+                self.imgs.append(src)
+        # 表紙らしい要素の背景画像（例: <div id="gd1"><div style="background:url(...)">）
+        style = a.get("style", "")
+        if "url(" in style:
+            m = re.search(r"url\(['\"]?([^'\")]+)", style)
+            if m and not BAD_IMG.search(m.group(1)):
+                self.bg.append(m.group(1))
     def handle_endtag(self, tag):
         if tag == "title" and self._in_title:
             self.title = "".join(self._buf).strip(); self._in_title = False
@@ -129,6 +142,8 @@ def get_meta(url):
     p.feed(decode(body, headers))
     m = p.meta
     image = m.get("og:image") or m.get("og:image:url") or m.get("twitter:image") or m.get("twitter:image:src") or m.get("image_src") or ""
+    if not image:
+        image = (p.bg or p.imgs or [""])[0]
     title = m.get("og:title") or m.get("twitter:title") or p.title or ""
     site = m.get("og:site_name") or ""
     # 「タイトル | サイト名」の サイト名 部分を除く

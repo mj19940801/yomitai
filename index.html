@@ -432,6 +432,28 @@ function esc(s){ return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","
 function fmtDate(t){ const d = new Date(t); return `${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()}`; }
 function toast(msg, ms = 2400){ const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), ms); }
 function hue(d){ let h = 0; for (const c of d) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 55% 68%)`; }
+function prettyUrl(u){
+  try{
+    const x = new URL(u), host = x.host.replace(/^www\./, "");
+    const q = x.searchParams.get("q") || x.searchParams.get("f_search") || x.searchParams.get("search") || x.searchParams.get("keyword");
+    if (q) return `🔍 ${q}（${host}）`;
+    let path = x.pathname.replace(/\/+$/, "");
+    try{ path = decodeURIComponent(path); }catch{}
+    return host + path;
+  }catch{ return u; }
+}
+/* 「タイトル | サイト名」「タイトル - E-Hentai Galleries」などの末尾のサイト名を除く */
+function cleanTitle(t, u){
+  t = (t || "").trim();
+  const lab = (domainOf(u).split(".").slice(-2, -1)[0] || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
+  if (lab.length < 3) return t;
+  for (let k = 0; k < 3; k++){
+    const m = t.match(/^(.*\S)\s+[|｜\-–—]\s+([^|｜]*)$/);
+    if (!m) break;
+    if (m[2].replace(/[^a-z0-9]/gi, "").toLowerCase().includes(lab)) t = m[1].trim(); else break;
+  }
+  return t;
+}
 function safeHref(u){ return /^https?:\/\//i.test(u) ? u : "#"; }
 function index(){ byKey.clear(); for (const it of items) byKey.set(normUrl(it.url), it); }
 function fill(it){ // 古いデータに新フィールドを補う
@@ -617,7 +639,7 @@ function whoHTML(it){
 }
 function displayTitle(it){
   // 一覧では [サークル (作者)] の部分を省いて見やすく
-  if (!it.title) return it.url;
+  if (!it.title) return prettyUrl(it.url);
   if (it.author || it.circle){
     const t = it.title.replace(/^\s*(?:[(（][^)）]*[)）]\s*)?[\[【][^\]】]+[\]】]\s*/, "");
     return t || it.title;
@@ -797,8 +819,8 @@ $("#edFetch").onclick = async () => {
   const m = await getMeta($("#edUrl").value.trim());
   if (!m){ toast("取得できませんでした"); return; }
   if (m.image) $("#edCover").value = m.image;
-  if (m.title) $("#edTitle").value = m.title;
-  const p = parseTitle(m.title || "");
+  if (m.title) $("#edTitle").value = cleanTitle(m.title, $("#edUrl").value);
+  const p = parseTitle($("#edTitle").value);
   const a = m.author || p.author; if (a) $("#edAuthor").value = a;
   if (p.circle) $("#edCircle").value = p.circle;
   if (p.parody) $("#edParody").value = p.parody;
@@ -901,7 +923,7 @@ async function fetchMeta(list, force){
       if (m && (m.image || m.title || m.author)){
         ok++; it.metaFailed = false;
         if (m.image && (force || !it.cover)) it.cover = m.image;
-        if (m.title && (force || !it.title)) it.title = m.title;
+        if (m.title && (force || !it.title)) it.title = cleanTitle(m.title, it.url);
         if (m.author && (force || !it.author)) it.author = m.author;
         applyParsed(it);
       } else it.metaFailed = true;
@@ -1007,6 +1029,7 @@ function pageCode(mode){
     `var a=m('meta[name="author"]');` +
     `try{document.querySelectorAll('script[type="application/ld+json"]').forEach(function(s){var j=JSON.parse(s.textContent);[].concat(j['@graph']||j).forEach(function(x){if(!a&&x&&x.author){a=[].concat(x.author).map(function(v){return v.name||v}).join('、')}})})}catch(e){}` +
     `var i=m('meta[property="og:image"]')||m('meta[property="og:image:url"]')||m('meta[name="twitter:image"]');` +
+    `if(!i){var b=0;document.querySelectorAll('img').forEach(function(g){var r=g.getBoundingClientRect(),c=g.currentSrc||g.src,z=r.width*r.height;if(z>b&&r.width>=80&&r.height>=80&&r.top<innerHeight*2&&/^https?:/.test(c)&&!/logo|icon|avatar|banner|sprite/i.test(c)){b=z;i=c}})}` +
     `try{if(i)i=new URL(i,location.href).href}catch(e){}` +
     `var p=new URLSearchParams({add:location.href,title:m('meta[property="og:title"]')||document.title,img:i,author:a}).toString();` +
     `${finish}})()`;
@@ -1029,6 +1052,7 @@ async function handleAddParam(){
   const p = new URLSearchParams(location.search);
   if (!p.get("add")) return;
   const url = p.get("add"), ex = byKey.get(normUrl(url));
+  if (p.get("title")) p.set("title", cleanTitle(p.get("title"), url));
   let msg;
   if (ex){
     let ch = false;
