@@ -22,7 +22,7 @@ import asyncio, gzip, html, json, os, re, sys, threading, webbrowser, zlib
 import urllib.request, urllib.error
 from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs, urljoin
+from urllib.parse import urlparse, parse_qs, urljoin, unquote
 
 PORT = int(os.environ.get("YOMITAI_PORT", "8765"))
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -78,8 +78,15 @@ class MetaParser(HTMLParser):
         self._in_title = self._in_ld = False
         self._buf = []
         self.imgs, self.bg = [], []
+        self.toks, self._skip, self._a = [], [], None   # 作者・サークル読み取り用（本文の文字とリンクの並び）
     def handle_starttag(self, tag, attrs):
         a = {k.lower(): (v or "") for k, v in attrs}
+        if tag in SKIP_TAGS:
+            self._skip.append(tag)
+        elif tag == "a" and not self._skip:
+            self._a = [a.get("href", ""), [], False]
+        elif tag in ("span", "div") and self._a is not None and "name" in a.get("class", "").split():
+            self._a[2] = True; self._a[1] = []   # <a><span class="name">名前</span><span class="count">12</span></a>
         if tag == "meta":
             key = (a.get("property") or a.get("name") or a.get("itemprop") or "").lower()
             if key and "content" in a and key not in self.meta:
@@ -102,6 +109,15 @@ class MetaParser(HTMLParser):
             if m and not BAD_IMG.search(m.group(1)):
                 self.bg.append(m.group(1))
     def handle_endtag(self, tag):
+        if tag in SKIP_TAGS and tag in self._skip:
+            while self._skip and self._skip.pop() != tag:
+                pass
+        elif tag == "a" and self._a is not None:
+            self.toks.append(("a", self._a[0], " ".join(self._a[1]))); self._a = None
+        elif tag in ("span", "div") and self._a is not None and self._a[2]:
+            self._a[2] = None   # name 部分の終わり。以降（件数）は無視
+        elif tag in END_BLOCKS and not self._skip:
+            self.toks.append(("e", tag))
         if tag == "title" and self._in_title:
             self.title = "".join(self._buf).strip(); self._in_title = False
         elif tag == "script" and self._in_ld:
@@ -109,6 +125,72 @@ class MetaParser(HTMLParser):
     def handle_data(self, d):
         if self._in_title or self._in_ld:
             self._buf.append(d)
+        if self._skip or not d.strip():
+            return
+        if self._a is not None:
+            if self._a[2] is not None:
+                self._a[1].append(d.strip())
+        else:
+            self.toks.append(("t", d.strip()))
+
+SKIP_TAGS = {"script", "style", "noscript", "nav", "header", "footer", "aside", "select", "template", "title"}
+END_BLOCKS = {"tr", "dl", "table", "ul", "ol", "dd", "div", "p"}
+PEOPLE_LABELS = {
+    "author": re.compile(r"^(?:作者|作家|著者|漫画家|作者名|アーティスト|artists?|authors?)\s*(?:[:：]\s*(.{1,40}))?$", re.I),
+    "circle": re.compile(r"^(?:サークル|サークル名|circles?|groups?)\s*(?:[:：]\s*(.{1,40}))?$", re.I),
+    "parody": re.compile(r"^(?:原作|パロディ|シリーズ|parod(?:y|ies)|series)\s*(?:[:：]\s*(.{1,40}))?$", re.I),
+}
+PEOPLE_HREFS = {
+    "author": re.compile(r"/(artists?|authors?|writers?|mangaka)/|[?&](artist|author)=|artist:", re.I),
+    "circle": re.compile(r"/(groups?|circles?)/|[?&](group|circle)=|group:", re.I),
+    "parody": re.compile(r"/(parod(y|ies)|series)/|parody:", re.I),
+}
+
+def clean_name(t):
+    t = re.sub(r"\s+[\(（]?\d[\d,.]*[kK]?[\)）]?$|[\(（]\d[\d,.]*[kK]?[\)）]$", "", re.sub(r"\s+", " ", html.unescape(t)).strip()).strip()
+    return t if len(t) <= 50 else ""
+
+def people_from_tokens(toks):
+    """「作者：」「サークル：」などの欄、なければ /artist/ /circle/ へのリンクから読み取る（index.html の PEOPLE_JS と同じ考え方）"""
+    is_label = lambda s: any(r.match(s) for r in PEOPLE_LABELS.values())
+    out = {}
+    for key, lab in PEOPLE_LABELS.items():
+        got = []
+        for i, t in enumerate(toks):
+            if got:
+                break
+            if t[0] != "t":
+                continue
+            m = lab.match(t[1])
+            if not m:
+                continue
+            if m.group(1):
+                n = clean_name(m.group(1))
+                if n:
+                    got.append(n)
+                continue
+            for u in toks[i + 1:i + 80]:
+                if u[0] == "a":
+                    n = clean_name(u[2])
+                    if n and n not in got:
+                        got.append(n)
+                    if len(got) >= 6:
+                        break
+                elif u[0] == "t":
+                    if is_label(u[1]) or len(u[1]) > 25:
+                        break
+                elif u[1] in ("tr", "dl", "table") or (got and u[1] in ("ul", "ol", "dd", "div", "p")):
+                    break
+        if not got:
+            for u in toks:
+                if u[0] == "a" and PEOPLE_HREFS[key].search(unquote(u[1])):
+                    n = clean_name(u[2])
+                    if n and n not in got:
+                        got.append(n)
+            if len(got) > 4:   # サイドバーの一覧などは使わない
+                got = []
+        out[key] = "、".join(got[:4])
+    return out
 
 def decode(body, headers):
     m = re.search(r"charset=([\w-]+)", headers.get("Content-Type", ""), re.I)
@@ -167,10 +249,13 @@ def get_meta(url):
             v = m.get(k)
             if v and not v.startswith("http") and not v.startswith("@"):
                 authors = [v]; break
+    people = people_from_tokens(p.toks)
     return {
         "title": html.unescape(title).strip(),
         "image": urljoin(final, html.unescape(image)) if image else "",
-        "author": "、".join(dict.fromkeys(authors)),
+        "author": "、".join(dict.fromkeys(authors)) or people["author"],
+        "circle": people["circle"],
+        "parody": people["parody"],
         "site": site,
     }
 
@@ -185,7 +270,8 @@ except Exception:
 PROFILE_DIR = os.path.join(HERE, "browser-profile")   # 年齢確認などの状態はここに保存されます
 SESSION_FILE = os.path.join(PROFILE_DIR, "yomitai-session-cookies.json")  # ブラウザを閉じると消えるクッキーの控え
 
-# ブックマークレットと同じ読み取り処理
+# ブックマークレットと同じ読み取り処理（index.html の PEOPLE_JS と同じもの）
+PEOPLE_JS = r"""function(){var T=[],SK=/^(SCRIPT|STYLE|NOSCRIPT|NAV|HEADER|FOOTER|ASIDE|SELECT|TEMPLATE)$/,EB=/^(TR|DL|TABLE|UL|OL|DD|DIV|P)$/,L={author:/^(?:作者|作家|著者|漫画家|作者名|アーティスト|artists?|authors?)\s*(?:[:：]\s*(.{1,40}))?$/i,circle:/^(?:サークル|サークル名|circles?|groups?)\s*(?:[:：]\s*(.{1,40}))?$/i,parody:/^(?:原作|パロディ|シリーズ|parod(?:y|ies)|series)\s*(?:[:：]\s*(.{1,40}))?$/i},H={author:/\/(artists?|authors?|writers?|mangaka)\/|[?&](artist|author)=|artist:/i,circle:/\/(groups?|circles?)\/|[?&](group|circle)=|group:/i,parody:/\/(parod(y|ies)|series)\/|parody:/i},K=['author','circle','parody'],R={};var cl=function(s){s=s.replace(/\s+/g,' ').trim().replace(/\s+[\(（]?\d[\d,.]*[kK]?[\)）]?$|[\(（]\d[\d,.]*[kK]?[\)）]$/,'').trim();return s.length<=50?s:''};var lab=function(s){return K.some(function(k){return L[k].test(s)})};(function w(n){for(var c=n.firstChild;c;c=c.nextSibling){if(c.nodeType==3){var s=c.textContent.trim();if(s)T.push(['t',s])}else if(c.nodeType==1&&!SK.test(c.tagName)){if(c.tagName=='A'){var nm=c.querySelector('.name');T.push(['a',c.getAttribute('href')||'',(nm||c).textContent])}else{w(c);if(EB.test(c.tagName))T.push(['e',c.tagName.toLowerCase()])}}}})(document.body);K.forEach(function(k){var g=[];for(var i=0;i<T.length&&!g.length;i++){var t=T[i];if(t[0]!='t')continue;var m=t[1].match(L[k]);if(!m)continue;if(m[1]){if(cl(m[1]))g.push(cl(m[1]));continue}for(var j=i+1;j<T.length&&j<i+80;j++){var u=T[j];if(u[0]=='a'){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n);if(g.length>=6)break}else if(u[0]=='t'){if(lab(u[1])||u[1].length>25)break}else if(/^(tr|dl|table)$/.test(u[1])||(g.length&&/^(ul|ol|dd|div|p)$/.test(u[1])))break}}if(!g.length){T.forEach(function(u){if(u[0]!='a')return;var h=u[1];try{h=decodeURIComponent(h)}catch(e){}if(H[k].test(h)){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n)}});if(g.length>4)g=[]}R[k]=g.slice(0,4).join('、')});return R}"""
 EXTRACT_JS = r"""() => {
   const m = s => { const e = document.querySelector(s); return e ? (e.getAttribute('content') || '') : ''; };
   let a = m('meta[name="author"]');
@@ -198,8 +284,10 @@ EXTRACT_JS = r"""() => {
     if (z > b && r.width >= 80 && r.height >= 80 && r.top < innerHeight * 2 && /^https?:/.test(c) && !/logo|icon|avatar|banner|sprite/i.test(c)) { b = z; i = c; } }); }
   try { if (i) i = new URL(i, location.href).href; } catch (e) {}
   const gj = document.querySelector('#gj');
-  return { title: (gj && gj.textContent.trim()) || m('meta[property="og:title"]') || document.title || '', image: i || '', author: a || '' };
-}"""
+  let R = {}; try { R = (PEOPLE)(); } catch (e) {}
+  return { title: (gj && gj.textContent.trim()) || m('meta[property="og:title"]') || document.title || '', image: i || '',
+           author: a || R.author || '', circle: R.circle || '', parody: R.parody || '' };
+}""".replace("(PEOPLE)", "(" + PEOPLE_JS + ")")
 
 GATE = re.compile(r"年齢|18歳|成人向け|age verif|are you 18|just a moment|attention required|cloudflare|access denied|403 forbidden", re.I)
 
@@ -323,8 +411,9 @@ def get_meta_best(url):
                 # 実際に表示されたタイトル（Safariのタブと同じもの）を優先。ただし年齢確認画面のタイトルは使わない
                 if b.get("title") and not (GATE.search(b["title"]) and m.get("title") and not GATE.search(m["title"])):
                     m["title"] = b["title"].strip()
-                if b.get("author") and not m.get("author"):
-                    m["author"] = b["author"]
+                for k in ("author", "circle", "parody"):
+                    if b.get(k) and not m.get(k):
+                        m[k] = b[k]
                 m["via"] = "browser"
         except Exception as e:
             err = err or e

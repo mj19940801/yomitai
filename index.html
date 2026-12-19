@@ -415,6 +415,7 @@
       </div>
       <div class="row">
         <button type="button" class="primary" id="btnFetchAll">表紙・タイトルがないものを全部取得</button>
+        <button type="button" id="btnFetchPeople">作者・サークルがないものを取得</button>
         <button type="button" id="btnFetchRetry">取得に失敗したものを再試行</button>
       </div>
     </div>
@@ -736,12 +737,13 @@ async function addEntries(entries, tags){
       const t = cleanTitle(e.title || "", url);
       if (t && !/^https?:\/\//.test(t) && (!ex.title || ex.title === ex.url)){ ex.title = t; applyParsed(ex); ch = true; }
       if (e.cover && !ex.cover){ ex.cover = e.cover; ch = true; }
+      for (const f of ["author", "circle", "parody"]) if (e[f] && !ex[f]){ ex[f] = e[f]; ch = true; }
       if (ch && !updated.includes(ex)) updated.push(ex); else dup++;
       return;
     }
     if (seen.has(k)){ dup++; return; }
     seen.add(k);
-    const it = fill({id: uid(), url, title: cleanTitle(e.title || "", url), cover: e.cover || "", author: e.author || "",
+    const it = fill({id: uid(), url, title: cleanTitle(e.title || "", url), cover: e.cover || "", author: e.author || "", circle: e.circle || "", parody: e.parody || "",
       tags: [...tags], status: "unread", star: false, added: now + (entries.length - i)});
     applyParsed(it);
     fresh.push(it);
@@ -1155,7 +1157,7 @@ let fetchStop = false, fetching = false;
 async function fetchMeta(list, force){
   if (!helper){ toast("補助プログラムが起動していません（⋯メニュー参照）"); return; }
   if (fetching){ toast("取得中です。終わってから実行してください"); return; }
-  const todo = list.filter(it => (force || !it.cover || !it.title) && classify(it) === "work");
+  const todo = list.filter(it => classify(it) === "work");
   if (!todo.length){ toast("取得が必要なものはありません"); return; }
   fetching = true; fetchStop = false;
   let done = 0, ok = 0, pending = [];
@@ -1168,12 +1170,12 @@ async function fetchMeta(list, force){
     while (!fetchStop && next < todo.length){
       const it = todo[next++];
       const m = await getMeta(it.url);
-      it.metaTried = Date.now();
+      it.metaTried = it.peopleTried = Date.now();
       if (m && (m.image || m.title || m.author)){
         ok++; it.metaFailed = false;
         if (m.image && /^https?:\/\//i.test(m.image) && (force || !it.cover)) it.cover = m.image;
         if (m.title && (force || !it.title)) it.title = cleanTitle(m.title, it.url);
-        if (m.author && (force || !it.author)) it.author = m.author;
+        for (const k of ["author", "circle", "parody"]) if (m[k] && (force || !it[k])) it[k] = m[k];
         applyParsed(it);
       } else it.metaFailed = true;
       pending.push(it); done++; upd();
@@ -1194,6 +1196,7 @@ async function browserCall(path, okMsg){
 }
 $("#btnLogin").onclick = () => browserCall("/api/browser/login", "Edgeのウィンドウが開きます。サイトを開いて年齢確認を通したら②を押してください");
 $("#btnLoginDone").onclick = () => browserCall("/api/browser/done", "閉じました。確認を通した状態で取得できます");
+$("#btnFetchPeople").onclick = () => { $("#dlgMenu").close(); fetchMeta(items.filter(i => !i.author && !i.circle && !i.peopleTried), false); };
 $("#btnFetchRetry").onclick = () => { $("#dlgMenu").close(); fetchMeta(items.filter(i => i.metaFailed), true); };
 
 /* ===================== メニュー ===================== */
@@ -1329,6 +1332,8 @@ function setHelper(on){
 }
 
 /* 見ているページから追加するコード（ブックマークレット / ショートカット共通） */
+/* ページ内の「作者：」「サークル：」の欄や /artist/ /circle/ へのリンクから、作者・サークル・原作を読み取る（ES5で書いてブックマークレットにも埋め込む） */
+const PEOPLE_JS = String.raw`function(){var T=[],SK=/^(SCRIPT|STYLE|NOSCRIPT|NAV|HEADER|FOOTER|ASIDE|SELECT|TEMPLATE)$/,EB=/^(TR|DL|TABLE|UL|OL|DD|DIV|P)$/,L={author:/^(?:作者|作家|著者|漫画家|作者名|アーティスト|artists?|authors?)\s*(?:[:：]\s*(.{1,40}))?$/i,circle:/^(?:サークル|サークル名|circles?|groups?)\s*(?:[:：]\s*(.{1,40}))?$/i,parody:/^(?:原作|パロディ|シリーズ|parod(?:y|ies)|series)\s*(?:[:：]\s*(.{1,40}))?$/i},H={author:/\/(artists?|authors?|writers?|mangaka)\/|[?&](artist|author)=|artist:/i,circle:/\/(groups?|circles?)\/|[?&](group|circle)=|group:/i,parody:/\/(parod(y|ies)|series)\/|parody:/i},K=['author','circle','parody'],R={};var cl=function(s){s=s.replace(/\s+/g,' ').trim().replace(/\s+[\(（]?\d[\d,.]*[kK]?[\)）]?$|[\(（]\d[\d,.]*[kK]?[\)）]$/,'').trim();return s.length<=50?s:''};var lab=function(s){return K.some(function(k){return L[k].test(s)})};(function w(n){for(var c=n.firstChild;c;c=c.nextSibling){if(c.nodeType==3){var s=c.textContent.trim();if(s)T.push(['t',s])}else if(c.nodeType==1&&!SK.test(c.tagName)){if(c.tagName=='A'){var nm=c.querySelector('.name');T.push(['a',c.getAttribute('href')||'',(nm||c).textContent])}else{w(c);if(EB.test(c.tagName))T.push(['e',c.tagName.toLowerCase()])}}}})(document.body);K.forEach(function(k){var g=[];for(var i=0;i<T.length&&!g.length;i++){var t=T[i];if(t[0]!='t')continue;var m=t[1].match(L[k]);if(!m)continue;if(m[1]){if(cl(m[1]))g.push(cl(m[1]));continue}for(var j=i+1;j<T.length&&j<i+80;j++){var u=T[j];if(u[0]=='a'){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n);if(g.length>=6)break}else if(u[0]=='t'){if(lab(u[1])||u[1].length>25)break}else if(/^(tr|dl|table)$/.test(u[1])||(g.length&&/^(ul|ol|dd|div|p)$/.test(u[1])))break}}if(!g.length){T.forEach(function(u){if(u[0]!='a')return;var h=u[1];try{h=decodeURIComponent(h)}catch(e){}if(H[k].test(h)){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n)}});if(g.length>4)g=[]}R[k]=g.slice(0,4).join('、')});return R}`;
 function pageCode(mode){
   const app = location.origin + location.pathname;
   const finish = mode === "bml" ? `location.href=A+'?'+p+'&back=1'` : `completion(A+'?'+p)`;
@@ -1340,7 +1345,8 @@ function pageCode(mode){
     `if(!i){var b=0;document.querySelectorAll('img').forEach(function(g){var r=g.getBoundingClientRect(),c=g.currentSrc||g.src,z=r.width*r.height;if(z>b&&r.width>=80&&r.height>=80&&r.top<innerHeight*2&&/^https?:/.test(c)&&!/logo|icon|avatar|banner|sprite/i.test(c)){b=z;i=c}})}` +
     `try{if(i)i=new URL(i,location.href).href}catch(e){}` +
     `var jt=document.querySelector('#gj');jt=jt?jt.textContent.trim():'';` +
-    `var p=new URLSearchParams({add:location.href,title:jt||m('meta[property="og:title"]')||document.title,img:i,author:a}).toString();` +
+    `var R={};try{R=(${PEOPLE_JS})()}catch(e){}` +
+    `var p=new URLSearchParams({add:location.href,title:jt||m('meta[property="og:title"]')||document.title,img:i,author:a||R.author||'',circle:R.circle||'',parody:R.parody||''}).toString();` +
     `${finish}})()`;
 }
 function setupFromPage(){
@@ -1394,13 +1400,13 @@ async function handleAddParam(){
   if (ex){
     let ch = false;
     if (!ex.cover && p.get("img")){ ex.cover = p.get("img"); ch = true; }
-    if (!ex.author && p.get("author")){ ex.author = p.get("author"); ch = true; }
+    for (const k of ["author", "circle", "parody"]) if (!ex[k] && p.get(k)){ ex[k] = p.get(k); ch = true; }
     if (p.get("title") && (!ex.title || ex.title === ex.url)){ ex.title = p.get("title"); ch = true; }
     if (applyParsed(ex)) ch = true;
     if (ch) await dbPut([ex]);
     msg = ch ? "表紙・情報を追加しました" : "すでに登録済みです";
   } else {
-    await addEntries([{url, title: p.get("title") || "", cover: p.get("img") || "", author: p.get("author") || ""}], []);
+    await addEntries([{url, title: p.get("title") || "", cover: p.get("img") || "", author: p.get("author") || "", circle: p.get("circle") || "", parody: p.get("parody") || ""}], []);
     msg = "追加しました";
   }
   const back = p.get("back") === "1";
