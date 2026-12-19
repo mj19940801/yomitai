@@ -18,11 +18,12 @@ cookies.json を作ると、そのサイトへのアクセス時にCookieを付�
   例: {"example.com": "age_check=1; adult=1"}
 （ブラウザの開発者ツール等で、そのサイトの年齢確認後のCookie名を確認してください）
 """
-import asyncio, gzip, html, json, os, re, sys, threading, webbrowser, zlib
+import asyncio, base64, gzip, html, json, os, re, sys, threading, webbrowser, zlib
 import urllib.request, urllib.error
 from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs, urljoin, unquote
+from urllib.parse import urlparse, parse_qs, urljoin, unquote, quote
+URL_SAFE = ":/?#[]@!$&'()*+,;=%~"
 
 PORT = int(os.environ.get("YOMITAI_PORT", "8765"))
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -55,11 +56,11 @@ def http_get(url, referer=None, limit=3_000_000, accept="text/html,application/x
     headers = {"User-Agent": UA, "Accept": accept, "Accept-Language": "ja,en;q=0.8",
                "Accept-Encoding": "gzip, deflate"}
     if referer:
-        headers["Referer"] = referer
+        headers["Referer"] = quote(referer, safe=URL_SAFE)   # 日本語入りのURLはそのままでは送れない
     c = cookie_for(u.hostname or "")
     if c:
         headers["Cookie"] = c
-    req = urllib.request.Request(url, headers=headers)
+    req = urllib.request.Request(quote(url, safe=URL_SAFE), headers=headers)
     with urllib.request.urlopen(req, timeout=15) as r:
         body = r.read(limit)
         enc = (r.headers.get("Content-Encoding") or "").lower()
@@ -152,9 +153,11 @@ PEOPLE_HREFS = {
 
 JUNK_NAME = re.compile(r"^(もっと見る|もっと|一覧|すべて|すべて見る|全て見る|more|view all|see all|»|›|>)$", re.I)
 
+TAGLIKE = re.compile(r"^(artists?|groups?|circles?|parod(y|ies)|series|tags?|characters?)\s*:", re.I)
+
 def clean_name(t):
     t = re.sub(r"\s+[\(（]?\d[\d,.]*[kK]?[\)）]?$|[\(（]\d[\d,.]*[kK]?[\)）]$", "", re.sub(r"\s+", " ", html.unescape(t)).strip()).strip()
-    return t if len(t) <= 50 and not JUNK_NAME.match(t) else ""
+    return t if len(t) <= 50 and not JUNK_NAME.match(t) and not TAGLIKE.match(t) else ""
 
 def people_from_tokens(toks):
     """「作者：」「サークル：」などの欄、なければ /artist/ /circle/ へのリンクから読み取る（index.html の PEOPLE_JS と同じ考え方）"""
@@ -283,7 +286,7 @@ PROFILE_DIR = os.path.join(HERE, "browser-profile")   # 年齢確認などの状
 SESSION_FILE = os.path.join(PROFILE_DIR, "yomitai-session-cookies.json")  # ブラウザを閉じると消えるクッキーの控え
 
 # ブックマークレットと同じ読み取り処理（index.html の PEOPLE_JS と同じもの）
-PEOPLE_JS = r"""function(){var T=[],SK=/^(SCRIPT|STYLE|NOSCRIPT|NAV|HEADER|FOOTER|ASIDE|SELECT|TEMPLATE)$/,EB=/^(TR|DL|TABLE|UL|OL|DD|DIV|P)$/,L={author:/^(?:作者|作家|著者|漫画家|作者名|アーティスト|artists?|authors?)\s*(?:[:：]\s*(.{1,40}))?$/i,circle:/^(?:サークル|サークル名|circles?|groups?)\s*(?:[:：]\s*(.{1,40}))?$/i,parody:/^(?:原作|パロディ|シリーズ|parod(?:y|ies)|series)\s*(?:[:：]\s*(.{1,40}))?$/i},H={author:/\/(artists?|authors?|writers?|mangaka|cartoonists?)\/|[?&](artist|author)=|artist:/i,circle:/\/(groups?|circles?)\/|[?&](group|circle)=|group:/i,parody:/\/(parod(y|ies)|series)\/|parody:/i},K=['author','circle','parody'],R={};var cl=function(s){s=s.replace(/\s+/g,' ').trim().replace(/\s+[\(（]?\d[\d,.]*[kK]?[\)）]?$|[\(（]\d[\d,.]*[kK]?[\)）]$/,'').trim();return s.length<=50&&!/^(もっと見る|もっと|一覧|すべて|すべて見る|全て見る|more|view all|see all|»|›|>)$/i.test(s)?s:''};var lab=function(s){return K.some(function(k){return L[k].test(s)})};(function w(n){for(var c=n.firstChild;c;c=c.nextSibling){if(c.nodeType==3){var s=c.textContent.trim();if(s)T.push([/^H[1-6]$/.test(n.tagName)?'h':'t',s])}else if(c.nodeType==1&&!SK.test(c.tagName)){if(c.tagName=='A'){var nm=c.querySelector('.name');T.push(['a',c.getAttribute('href')||'',(nm||c).textContent])}else{w(c);if(EB.test(c.tagName))T.push(['e',c.tagName.toLowerCase()])}}}})(document.body);K.forEach(function(k){var g=[];for(var i=0;i<T.length&&!g.length;i++){var t=T[i];if(t[0]!='t')continue;var m=t[1].match(L[k]);if(!m)continue;if(m[1]){if(cl(m[1]))g.push(cl(m[1]));continue}for(var j=i+1;j<T.length&&j<i+80;j++){var u=T[j];if(u[0]=='a'){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n);if(g.length>=6)break}else if(u[0]=='h')break;else if(u[0]=='t'){if(lab(u[1])||u[1].length>25)break}else if(/^(tr|dl|table)$/.test(u[1])||(g.length&&/^(ul|ol|dd|div|p)$/.test(u[1])))break}}if(!g.length){T.forEach(function(u){if(u[0]!='a')return;var h=u[1];try{h=decodeURIComponent(h)}catch(e){}if(H[k].test(h)){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n)}});if(g.length>4)g=[]}R[k]=g.slice(0,4).join('、')});return R}"""
+PEOPLE_JS = r"""function(){var T=[],SK=/^(SCRIPT|STYLE|NOSCRIPT|NAV|HEADER|FOOTER|ASIDE|SELECT|TEMPLATE)$/,EB=/^(TR|DL|TABLE|UL|OL|DD|DIV|P)$/,L={author:/^(?:作者|作家|著者|漫画家|作者名|アーティスト|artists?|authors?)\s*(?:[:：]\s*(.{1,40}))?$/i,circle:/^(?:サークル|サークル名|circles?|groups?)\s*(?:[:：]\s*(.{1,40}))?$/i,parody:/^(?:原作|パロディ|シリーズ|parod(?:y|ies)|series)\s*(?:[:：]\s*(.{1,40}))?$/i},H={author:/\/(artists?|authors?|writers?|mangaka|cartoonists?)\/|[?&](artist|author)=|artist:/i,circle:/\/(groups?|circles?)\/|[?&](group|circle)=|group:/i,parody:/\/(parod(y|ies)|series)\/|parody:/i},K=['author','circle','parody'],R={};var cl=function(s){s=s.replace(/\s+/g,' ').trim().replace(/\s+[\(（]?\d[\d,.]*[kK]?[\)）]?$|[\(（]\d[\d,.]*[kK]?[\)）]$/,'').trim();return s.length<=50&&!/^(もっと見る|もっと|一覧|すべて|すべて見る|全て見る|more|view all|see all|»|›|>)$/i.test(s)&&!/^(artists?|groups?|circles?|parod(y|ies)|series|tags?|characters?)\s*:/i.test(s)?s:''};var lab=function(s){return K.some(function(k){return L[k].test(s)})};(function w(n){for(var c=n.firstChild;c;c=c.nextSibling){if(c.nodeType==3){var s=c.textContent.trim();if(s)T.push([/^H[1-6]$/.test(n.tagName)?'h':'t',s])}else if(c.nodeType==1&&!SK.test(c.tagName)){if(c.tagName=='A'){var nm=c.querySelector('.name');T.push(['a',c.getAttribute('href')||'',(nm||c).textContent])}else{w(c);if(EB.test(c.tagName))T.push(['e',c.tagName.toLowerCase()])}}}})(document.body);K.forEach(function(k){var g=[];for(var i=0;i<T.length&&!g.length;i++){var t=T[i];if(t[0]!='t')continue;var m=t[1].match(L[k]);if(!m)continue;if(m[1]){if(cl(m[1]))g.push(cl(m[1]));continue}for(var j=i+1;j<T.length&&j<i+80;j++){var u=T[j];if(u[0]=='a'){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n);if(g.length>=6)break}else if(u[0]=='h')break;else if(u[0]=='t'){if(lab(u[1])||u[1].length>25)break}else if(/^(tr|dl|table)$/.test(u[1])||(g.length&&/^(ul|ol|dd|div|p)$/.test(u[1])))break}}if(!g.length){T.forEach(function(u){if(u[0]!='a')return;var h=u[1];try{h=decodeURIComponent(h)}catch(e){}if(H[k].test(h)){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n)}});if(g.length>4)g=[]}R[k]=g.slice(0,4).join('、')});return R}"""
 EXTRACT_JS = r"""() => {
   const m = s => { const e = document.querySelector(s); return e ? (e.getAttribute('content') || '') : ''; };
   let a = m('meta[name="author"]');
@@ -407,8 +410,68 @@ class BrowserWorker:
 
 BROWSER = BrowserWorker() if HAS_PW else None
 
+# ===================== hitomi =====================
+# 作品ページは中身が空で、表示はあとからJavaScriptで作られる。データは別の場所にあるので直接読む。
+HITOMI_PAGE = re.compile(r"^https?://(?:[\w-]+\.)?hitomi\.la/.*?(\d+)\.html", re.I)
+HITOMI_LTN = "https://ltn.gold-usergeneratedcontent.net"
+HITOMI_TN = re.compile(r"^(https?:)?//[a-z]?tn\.gold-usergeneratedcontent\.net/(?:avif|webp)(?:small|big|smallbig|smallsmall)*tn/(\w/\w\w/[0-9a-f]{64})\.(?:avif|webp)", re.I)
+
+def hitomi_small(img):
+    """hitomi の表紙を小さい版（220×300・約10KB）のURLにする"""
+    m = HITOMI_TN.match(img or "")
+    return f"https://tn.gold-usergeneratedcontent.net/webpsmalltn/{m.group(2)}.webp" if m else img
+
+def get_hitomi(url):
+    gid = HITOMI_PAGE.match(url).group(1)
+    body, headers, _ = http_get(f"{HITOMI_LTN}/galleries/{gid}.js", referer="https://hitomi.la/", accept="*/*")
+    t = body.decode("utf-8", "replace")
+    d = json.loads(t[t.index("{"):])
+    names = lambda key, sub: "、".join(x.get(sub, "") for x in (d.get(key) or []) if x.get(sub))
+    image = ""
+    if d.get("files"):
+        h = d["files"][0]["hash"]
+        image = f"https://tn.gold-usergeneratedcontent.net/webpsmalltn/{h[-1]}/{h[-3:-1]}/{h}.webp"
+    return {"title": d.get("japanese_title") or d.get("title") or "", "image": image,
+            "author": names("artists", "artist"), "circle": names("groups", "group"),
+            "parody": names("parodys", "parody").replace("original", "オリジナル"), "site": "Hitomi.la"}
+
+# ===================== iPhoneでも表示できる表紙 =====================
+THUMB_MAX = 45_000
+def make_thumb(img, page):
+    """表紙が「そのサイトから開いたときだけ表示できる」画像なら、小さいものに限って画像そのものを data URL にして返す。
+    iPhoneのページからは直接表示できないため。普通に表示できる画像なら空を返す。"""
+    img = hitomi_small(img)
+    if not img or not img.startswith("http"):
+        return ""
+    try:
+        body, headers, _ = http_get(img, limit=THUMB_MAX + 1, accept="image/*,*/*;q=0.5")
+        if headers.get("Content-Type", "").startswith("image/"):
+            return ""   # そのまま表示できる
+    except Exception:
+        pass
+    try:
+        body, headers, _ = http_get(img, referer=page, limit=THUMB_MAX + 1, accept="image/webp,image/*,*/*;q=0.5")
+    except Exception:
+        return ""
+    ct = headers.get("Content-Type", "").split(";")[0].strip()
+    if not ct.startswith("image/") or len(body) > THUMB_MAX:
+        return ""
+    return f"data:{ct};base64," + base64.b64encode(body).decode()
+
 def get_meta_best(url):
+    m = get_meta_best_inner(url)
+    if m.get("image"):
+        m["image"] = hitomi_small(m["image"])
+        m["thumb"] = make_thumb(m["image"], url)
+    return m
+
+def get_meta_best_inner(url):
     """まず普通に取得し、表紙・タイトルが取れない／年齢確認ページだったときはブラウザで開いて読む"""
+    if HITOMI_PAGE.match(url):
+        try:
+            return get_hitomi(url)
+        except Exception:
+            pass
     m, err = None, None
     try:
         m = get_meta(url)
@@ -477,6 +540,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(502, {"error": f"HTTP {e.code}"})
             except Exception as e:
                 self.send_json(502, {"error": str(e)[:200]})
+        elif u.path == "/api/thumb":
+            self.send_json(200, {"thumb": make_thumb((q.get("url") or [""])[0], (q.get("ref") or [""])[0] or None)})
         elif u.path == "/api/img":
             url = (q.get("url") or [""])[0]
             ref = (q.get("ref") or [""])[0] or None

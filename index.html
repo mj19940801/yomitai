@@ -416,6 +416,7 @@
       <div class="row">
         <button type="button" class="primary" id="btnFetchAll">表紙・タイトルがないものを全部取得</button>
         <button type="button" id="btnFetchPeople">作者・サークルがないものを取得</button>
+        <button type="button" id="btnFixThumbs">iPhoneで表紙が出ないものを直す</button>
         <button type="button" id="btnFetchRetry">取得に失敗したものを再試行</button>
       </div>
     </div>
@@ -639,9 +640,11 @@ function cleanQuery(q){
   return (kept.length ? kept : words).join(" ");
 }
 function safeHref(u){ return /^https?:\/\//i.test(u) ? u : "#"; }
+/* 表紙の表示元：iPhoneから直接表示できないサイトの表紙は、PCで取り込んだ画像（thumb）を使う */
+function coverSrc(it){ return /^data:image\/(webp|png|jpeg|gif|avif);base64,[A-Za-z0-9+\/=]+$/.test(it.thumb || "") ? it.thumb : safeHref(it.cover); }
 function index(){ byKey.clear(); for (const it of items) byKey.set(normUrl(it.url), it); }
 function fill(it){ // 古いデータに新フィールドを補う
-  for (const k of ["title", "author", "circle", "parody", "cover", "memo"]) if (typeof it[k] !== "string") it[k] = "";
+  for (const k of ["title", "author", "circle", "parody", "cover", "thumb", "memo"]) if (typeof it[k] !== "string") it[k] = "";
   if (!Array.isArray(it.tags)) it.tags = [];
   return it;
 }
@@ -736,14 +739,14 @@ async function addEntries(entries, tags){
       let ch = false;
       const t = cleanTitle(e.title || "", url);
       if (t && !/^https?:\/\//.test(t) && (!ex.title || ex.title === ex.url)){ ex.title = t; applyParsed(ex); ch = true; }
-      if (e.cover && !ex.cover){ ex.cover = e.cover; ch = true; }
+      if (e.cover && !ex.cover){ ex.cover = e.cover; ex.thumb = e.thumb || ""; ch = true; }
       for (const f of ["author", "circle", "parody"]) if (e[f] && !ex[f]){ ex[f] = e[f]; ch = true; }
       if (ch && !updated.includes(ex)) updated.push(ex); else dup++;
       return;
     }
     if (seen.has(k)){ dup++; return; }
     seen.add(k);
-    const it = fill({id: uid(), url, title: cleanTitle(e.title || "", url), cover: e.cover || "", author: e.author || "", circle: e.circle || "", parody: e.parody || "",
+    const it = fill({id: uid(), url, title: cleanTitle(e.title || "", url), cover: e.cover || "", thumb: e.thumb || "", author: e.author || "", circle: e.circle || "", parody: e.parody || "",
       tags: [...tags], status: "unread", star: false, added: now + (entries.length - i)});
     applyParsed(it);
     fresh.push(it);
@@ -829,7 +832,7 @@ function coverHTML(it, cls){
   const ph = isSearch(k) ? `<span class="fav" style="background:#2c3440;color:#9fc4ff">🔍</span>`
     : `<span class="fav" style="background:${hue(d)}">${esc((d[0] || "?").toUpperCase())}</span>`;
   if (!it.cover) return ph;
-  return `<img class="${cls}" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" src="${esc(safeHref(it.cover))}" data-cover data-ref="${esc(it.url)}">`;
+  return `<img class="${cls}" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" src="${esc(coverSrc(it))}" data-cover data-ref="${esc(it.url)}">`;
 }
 function whoHTML(it){
   const parts = [];
@@ -911,7 +914,7 @@ function pagePlaceholder(it){
 }
 function cardHTML(it){
   const sel = selected.has(it.id), badge = BADGE[it.status], d = domainOf(it.url);
-  const img = it.cover ? `<img loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" src="${esc(safeHref(it.cover))}" data-cover data-ref="${esc(it.url)}">` : "";
+  const img = it.cover ? `<img loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" src="${esc(coverSrc(it))}" data-cover data-ref="${esc(it.url)}">` : "";
   const subs = [whoHTML(it).replace(/<\/?div[^>]*>/g, ""), kindHTML(it, "kindl")].filter(Boolean).join(" ・ ");
   return `<div class="card ${it.status === "read" ? "read" : ""} ${sel ? "sel" : ""}" data-id="${it.id}">
     <input class="cb" type="checkbox" ${sel ? "checked" : ""} data-act="sel">
@@ -936,7 +939,8 @@ document.addEventListener("error", e => {
   if (!(img instanceof HTMLImageElement) || !img.hasAttribute("data-cover")) return;
   if (helper && !img.dataset.proxied){
     img.dataset.proxied = "1";
-    img.src = `/api/img?url=${encodeURIComponent(img.getAttribute("src"))}&ref=${encodeURIComponent(img.dataset.ref || "")}`;
+    const it = items.find(i => i.url === img.dataset.ref);
+    img.src = `/api/img?url=${encodeURIComponent(it ? it.cover : img.getAttribute("src"))}&ref=${encodeURIComponent(img.dataset.ref || "")}`;
     return;
   }
   if (img.closest(".card")){ img.remove(); return; }
@@ -1173,7 +1177,7 @@ async function fetchMeta(list, force){
       it.metaTried = it.peopleTried = Date.now();
       if (m && (m.image || m.title || m.author)){
         ok++; it.metaFailed = false;
-        if (m.image && /^https?:\/\//i.test(m.image) && (force || !it.cover)) it.cover = m.image;
+        if (m.image && /^https?:\/\//i.test(m.image) && (force || !it.cover)){ it.cover = m.image; it.thumb = m.thumb || ""; it.thumbChecked = Date.now(); }
         if (m.title && (force || !it.title)) it.title = cleanTitle(m.title, it.url);
         for (const k of ["author", "circle", "parody"]) if (m[k] && (force || !it[k])) it[k] = m[k];
         applyParsed(it);
@@ -1196,6 +1200,34 @@ async function browserCall(path, okMsg){
 }
 $("#btnLogin").onclick = () => browserCall("/api/browser/login", "Edgeのウィンドウが開きます。サイトを開いて年齢確認を通したら②を押してください");
 $("#btnLoginDone").onclick = () => browserCall("/api/browser/done", "閉じました。確認を通した状態で取得できます");
+/* hitomi などは、そのサイトから開いたときしか表紙画像を見せてくれない → PCで画像を取り込んでおく */
+$("#btnFixThumbs").onclick = async () => {
+  $("#dlgMenu").close();
+  if (fetching){ toast("取得中です。終わってから実行してください"); return; }
+  const todo = items.filter(i => i.cover && !i.thumb && !i.thumbChecked);
+  if (!todo.length){ toast("直す必要があるものはありません"); return; }
+  fetching = true; fetchStop = false;
+  let done = 0, fixed = 0, pending = [], next = 0;
+  $("#progress").classList.add("show");
+  const upd = () => { $("#progText").textContent = `表紙を確認中 ${done}/${todo.length}（取り込み ${fixed}）`; $("#progBar").style.width = (done / todo.length * 100) + "%"; };
+  const flush = async () => { if (pending.length){ const p = pending; pending = []; await dbPut(p); render(); } };
+  upd();
+  async function worker(){
+    while (!fetchStop && next < todo.length){
+      const it = todo[next++];
+      let t = "";
+      try{ const r = await fetch(`/api/thumb?url=${encodeURIComponent(it.cover)}&ref=${encodeURIComponent(it.url)}`); if (r.ok) t = (await r.json()).thumb || ""; }catch{}
+      it.thumbChecked = Date.now();
+      if (t){ it.thumb = t; fixed++; }
+      pending.push(it); done++; upd();
+      if (pending.length >= 20) await flush();
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+  await flush();
+  fetching = false; $("#progress").classList.remove("show");
+  toast(`完了：${fixed}件の表紙を取り込みました（同期でiPhoneに届きます）`, 4000);
+};
 $("#btnFetchPeople").onclick = () => { $("#dlgMenu").close(); fetchMeta(items.filter(i => !i.author && !i.circle && !i.peopleTried), false); };
 $("#btnFetchRetry").onclick = () => { $("#dlgMenu").close(); fetchMeta(items.filter(i => i.metaFailed), true); };
 
@@ -1333,7 +1365,9 @@ function setHelper(on){
 
 /* 見ているページから追加するコード（ブックマークレット / ショートカット共通） */
 /* ページ内の「作者：」「サークル：」の欄や /artist/ /circle/ へのリンクから、作者・サークル・原作を読み取る（ES5で書いてブックマークレットにも埋め込む） */
-const PEOPLE_JS = String.raw`function(){var T=[],SK=/^(SCRIPT|STYLE|NOSCRIPT|NAV|HEADER|FOOTER|ASIDE|SELECT|TEMPLATE)$/,EB=/^(TR|DL|TABLE|UL|OL|DD|DIV|P)$/,L={author:/^(?:作者|作家|著者|漫画家|作者名|アーティスト|artists?|authors?)\s*(?:[:：]\s*(.{1,40}))?$/i,circle:/^(?:サークル|サークル名|circles?|groups?)\s*(?:[:：]\s*(.{1,40}))?$/i,parody:/^(?:原作|パロディ|シリーズ|parod(?:y|ies)|series)\s*(?:[:：]\s*(.{1,40}))?$/i},H={author:/\/(artists?|authors?|writers?|mangaka|cartoonists?)\/|[?&](artist|author)=|artist:/i,circle:/\/(groups?|circles?)\/|[?&](group|circle)=|group:/i,parody:/\/(parod(y|ies)|series)\/|parody:/i},K=['author','circle','parody'],R={};var cl=function(s){s=s.replace(/\s+/g,' ').trim().replace(/\s+[\(（]?\d[\d,.]*[kK]?[\)）]?$|[\(（]\d[\d,.]*[kK]?[\)）]$/,'').trim();return s.length<=50&&!/^(もっと見る|もっと|一覧|すべて|すべて見る|全て見る|more|view all|see all|»|›|>)$/i.test(s)?s:''};var lab=function(s){return K.some(function(k){return L[k].test(s)})};(function w(n){for(var c=n.firstChild;c;c=c.nextSibling){if(c.nodeType==3){var s=c.textContent.trim();if(s)T.push([/^H[1-6]$/.test(n.tagName)?'h':'t',s])}else if(c.nodeType==1&&!SK.test(c.tagName)){if(c.tagName=='A'){var nm=c.querySelector('.name');T.push(['a',c.getAttribute('href')||'',(nm||c).textContent])}else{w(c);if(EB.test(c.tagName))T.push(['e',c.tagName.toLowerCase()])}}}})(document.body);K.forEach(function(k){var g=[];for(var i=0;i<T.length&&!g.length;i++){var t=T[i];if(t[0]!='t')continue;var m=t[1].match(L[k]);if(!m)continue;if(m[1]){if(cl(m[1]))g.push(cl(m[1]));continue}for(var j=i+1;j<T.length&&j<i+80;j++){var u=T[j];if(u[0]=='a'){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n);if(g.length>=6)break}else if(u[0]=='h')break;else if(u[0]=='t'){if(lab(u[1])||u[1].length>25)break}else if(/^(tr|dl|table)$/.test(u[1])||(g.length&&/^(ul|ol|dd|div|p)$/.test(u[1])))break}}if(!g.length){T.forEach(function(u){if(u[0]!='a')return;var h=u[1];try{h=decodeURIComponent(h)}catch(e){}if(H[k].test(h)){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n)}});if(g.length>4)g=[]}R[k]=g.slice(0,4).join('、')});return R}`;
+const PEOPLE_JS = String.raw`function(){var T=[],SK=/^(SCRIPT|STYLE|NOSCRIPT|NAV|HEADER|FOOTER|ASIDE|SELECT|TEMPLATE)$/,EB=/^(TR|DL|TABLE|UL|OL|DD|DIV|P)$/,L={author:/^(?:作者|作家|著者|漫画家|作者名|アーティスト|artists?|authors?)\s*(?:[:：]\s*(.{1,40}))?$/i,circle:/^(?:サークル|サークル名|circles?|groups?)\s*(?:[:：]\s*(.{1,40}))?$/i,parody:/^(?:原作|パロディ|シリーズ|parod(?:y|ies)|series)\s*(?:[:：]\s*(.{1,40}))?$/i},H={author:/\/(artists?|authors?|writers?|mangaka|cartoonists?)\/|[?&](artist|author)=|artist:/i,circle:/\/(groups?|circles?)\/|[?&](group|circle)=|group:/i,parody:/\/(parod(y|ies)|series)\/|parody:/i},K=['author','circle','parody'],R={};var cl=function(s){s=s.replace(/\s+/g,' ').trim().replace(/\s+[\(（]?\d[\d,.]*[kK]?[\)）]?$|[\(（]\d[\d,.]*[kK]?[\)）]$/,'').trim();return s.length<=50&&!/^(もっと見る|もっと|一覧|すべて|すべて見る|全て見る|more|view all|see all|»|›|>)$/i.test(s)&&!/^(artists?|groups?|circles?|parod(y|ies)|series|tags?|characters?)\s*:/i.test(s)?s:''};var lab=function(s){return K.some(function(k){return L[k].test(s)})};(function w(n){for(var c=n.firstChild;c;c=c.nextSibling){if(c.nodeType==3){var s=c.textContent.trim();if(s)T.push([/^H[1-6]$/.test(n.tagName)?'h':'t',s])}else if(c.nodeType==1&&!SK.test(c.tagName)){if(c.tagName=='A'){var nm=c.querySelector('.name');T.push(['a',c.getAttribute('href')||'',(nm||c).textContent])}else{w(c);if(EB.test(c.tagName))T.push(['e',c.tagName.toLowerCase()])}}}})(document.body);K.forEach(function(k){var g=[];for(var i=0;i<T.length&&!g.length;i++){var t=T[i];if(t[0]!='t')continue;var m=t[1].match(L[k]);if(!m)continue;if(m[1]){if(cl(m[1]))g.push(cl(m[1]));continue}for(var j=i+1;j<T.length&&j<i+80;j++){var u=T[j];if(u[0]=='a'){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n);if(g.length>=6)break}else if(u[0]=='h')break;else if(u[0]=='t'){if(lab(u[1])||u[1].length>25)break}else if(/^(tr|dl|table)$/.test(u[1])||(g.length&&/^(ul|ol|dd|div|p)$/.test(u[1])))break}}if(!g.length){T.forEach(function(u){if(u[0]!='a')return;var h=u[1];try{h=decodeURIComponent(h)}catch(e){}if(H[k].test(h)){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n)}});if(g.length>4)g=[]}R[k]=g.slice(0,4).join('、')});return R}`;
+/* 表紙が「そのサイトから開いたときだけ見られる」画像なら、その場で小さい画像を取り込んで渡す（iPhoneでも表示できるように） */
+const THUMB_JS = String.raw`if(i){i=i.replace(/^(https?:)?\/\/[a-z]?tn\.gold-usergeneratedcontent\.net\/(?:avif|webp)[a-z]*tn\/(\w\/\w\w\/[0-9a-f]{64})\.(?:avif|webp).*$/i,'https://tn.gold-usergeneratedcontent.net/webpsmalltn/$2.webp');var dn=0,fin=function(t){if(!dn){dn=1;go(t)}};setTimeout(function(){fin('')},4000);fetch(i,{referrerPolicy:'no-referrer'}).then(function(r){if(r.ok)fin('');else throw 0}).catch(function(){return fetch(i).then(function(r){if(!r.ok)throw 0;return r.blob()}).then(function(b){if(b.size>45000||!/^image\//.test(b.type))return fin('');var f=new FileReader();f.onload=function(){fin(f.result)};f.onerror=function(){fin('')};f.readAsDataURL(b)})}).catch(function(){fin('')})}else go('')`;
 function pageCode(mode){
   const app = location.origin + location.pathname;
   const finish = mode === "bml" ? `location.href=A+'?'+p+'&back=1'` : `completion(A+'?'+p)`;
@@ -1347,8 +1381,8 @@ function pageCode(mode){
     `var jt=document.querySelector('#gj');jt=jt?jt.textContent.trim():'';` +
     `var R={};try{R=(${PEOPLE_JS})()}catch(e){}` +
     `var st=document.title.split(/\\s[-|｜–—]\\s/).pop();if(a&&((st!=document.title&&st.indexOf(a)>=0)||a==m('meta[property="og:site_name"]')))a='';` +
-    `var p=new URLSearchParams({add:location.href,title:jt||m('meta[property="og:title"]')||document.title,img:i,author:R.author||a||'',circle:R.circle||'',parody:R.parody||''}).toString();` +
-    `${finish}})()`;
+    `var go=function(t){var p=new URLSearchParams({add:location.href,title:jt||m('meta[property="og:title"]')||document.title,img:i,author:R.author||a||'',circle:R.circle||'',parody:(R.parody||'').replace(/^original$/i,'オリジナル'),thumb:t||''}).toString();${finish}};` +
+    `${THUMB_JS}})()`;
 }
 function setupFromPage(){
   const ok = /^https?:$/.test(location.protocol);
@@ -1400,14 +1434,15 @@ async function handleAddParam(){
   let msg;
   if (ex){
     let ch = false;
-    if (!ex.cover && p.get("img")){ ex.cover = p.get("img"); ch = true; }
+    if (!ex.cover && p.get("img")){ ex.cover = p.get("img"); ex.thumb = p.get("thumb") || ""; ch = true; }
+    else if (!ex.thumb && p.get("thumb") && ex.cover === p.get("img")){ ex.thumb = p.get("thumb"); ch = true; }
     for (const k of ["author", "circle", "parody"]) if (!ex[k] && p.get(k)){ ex[k] = p.get(k); ch = true; }
     if (p.get("title") && (!ex.title || ex.title === ex.url)){ ex.title = p.get("title"); ch = true; }
     if (applyParsed(ex)) ch = true;
     if (ch) await dbPut([ex]);
     msg = ch ? "表紙・情報を追加しました" : "すでに登録済みです";
   } else {
-    await addEntries([{url, title: p.get("title") || "", cover: p.get("img") || "", author: p.get("author") || "", circle: p.get("circle") || "", parody: p.get("parody") || ""}], []);
+    await addEntries([{url, title: p.get("title") || "", cover: p.get("img") || "", thumb: p.get("thumb") || "", author: p.get("author") || "", circle: p.get("circle") || "", parody: p.get("parody") || ""}], []);
     msg = "追加しました";
   }
   const back = p.get("back") === "1";
