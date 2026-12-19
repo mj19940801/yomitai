@@ -415,6 +415,20 @@
       ・<b>まとめて：</b>iPhoneで「バックアップ」→ Windowsで <code>start.bat</code> を起動して開いたページで「復元」→「まだ表紙がないものを全部取得」→「バックアップ」→ iPhoneで「復元」</p>
     </div>
 
+    <h3>☁︎ iPhoneとPCの同期（GitHub）</h3>
+    <p class="hint" id="syncStatus"></p>
+    <details id="syncSetup"><summary class="hint" style="cursor:pointer"><b>同期の設定（タップで開く）</b></summary>
+      <p class="hint">データを、あなたのGitHubの<b>非公開リポジトリ</b>に1ファイルで保存し、各端末から読み書きします。<b>合言葉</b>を入れると暗号化してから保存するので、GitHub上では中身を読めません。<b>同じ設定を、iPhoneとPCの両方に入れてください。</b></p>
+      <label>リポジトリ（ユーザー名/リポジトリ名）<input type="text" id="syRepo" placeholder="例: yourname/yomitai-data" autocapitalize="off" autocomplete="off"></label>
+      <label>トークン<input type="password" id="syToken" placeholder="github_pat_…" autocomplete="off"></label>
+      <label>合言葉（暗号化用・忘れると同期データを読めなくなります）<input type="password" id="syPass" autocomplete="off"></label>
+      <div class="row" style="margin-top:6px">
+        <button type="button" class="primary" id="sySave">保存して同期</button>
+        <button type="button" id="syOff" style="color:var(--accent)">この端末の同期をやめる</button>
+      </div>
+    </details>
+    <div class="row"><button type="button" id="syNow" hidden>今すぐ同期</button></div>
+
     <h3>データ</h3>
     <p class="hint">データはこの端末のブラウザの中だけに保存されます（外部には送信しません）。iPhoneのSafariは、長いあいだ開かなかったサイトの保存データを消すことがあるので、ときどき<b>バックアップ</b>（「ファイル」Appに保存）してください。</p>
     <div class="row">
@@ -451,20 +465,28 @@ function openDB(){
   });
 }
 function dbAll(){ return new Promise((res, rej) => { const r = db.transaction(STORE).objectStore(STORE).getAll(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
-function dbPut(list){
+/* touch=true のときは「この端末で変更した」として時刻を記録し、同期を予約する */
+function dbPut(list, touch = true){
+  const now = Date.now();
+  if (touch) for (const it of list) it.updatedAt = now;
   return new Promise((res, rej) => {
     const t = db.transaction(STORE, "readwrite"), s = t.objectStore(STORE);
     for (const it of list) s.put(it);
-    t.oncomplete = res; t.onerror = () => rej(t.error);
+    t.oncomplete = () => { if (touch && list.length) scheduleSync(); res(); };
+    t.onerror = () => rej(t.error);
   });
 }
-function dbDel(ids){
+function dbDel(ids, touch = true){
+  if (touch && ids.length){ const tomb = getTomb(), now = Date.now(); for (const id of ids) tomb[id] = now; setTomb(tomb); }
   return new Promise((res, rej) => {
     const t = db.transaction(STORE, "readwrite"), s = t.objectStore(STORE);
     for (const id of ids) s.delete(id);
-    t.oncomplete = res; t.onerror = () => rej(t.error);
+    t.oncomplete = () => { if (touch && ids.length) scheduleSync(); res(); };
+    t.onerror = () => rej(t.error);
   });
 }
+const getTomb = () => JSON.parse(localStorage.getItem("yomitai_tomb") || "{}");
+const setTomb = t => localStorage.setItem("yomitai_tomb", JSON.stringify(t));
 
 /* ===================== State ===================== */
 let items = [];
@@ -771,7 +793,7 @@ function render(){
   const c = {unread: 0, hold: 0, read: 0};
   for (const it of items) c[it.status]++;
   renderKindSelect();
-  $("#stats").innerHTML = `未読 <b>${c.unread}</b> ・ 保留 <b>${c.hold}</b> ・ 読んだ <b>${c.read}</b>` +
+  $("#stats").innerHTML = `未読 <b>${c.unread}</b> ・ 保留 <b>${c.hold}</b> ・ 読んだ <b>${c.read}</b>` + syncBadge() +
     (facet ? `<span class="chip" id="clrFacet">${FIELD_LABEL[facet.f]}${facet.v ? ": " + esc(facet.v) : ""} ✕</span>` : "");
   const cf = $("#clrFacet"); if (cf) cf.onclick = () => { facet = null; shown = PAGE; render(); };
 
@@ -1373,14 +1395,192 @@ async function handleAddParam(){
     <p>${back ? "元のページに戻ります…" : "このタブは閉じて大丈夫です"}</p>
     <button class="primary" id="ovClose">${back ? "戻らずに一覧を見る" : "一覧を見る"}</button></div>`;
   document.body.appendChild(ov);
-  let timer = back ? setTimeout(() => history.back(), 900) : null;
-  $("#ovClose").onclick = () => { clearTimeout(timer); ov.remove(); };
+  let timer = null, cancelled = false;
+  if (back) (async () => {
+    const t0 = Date.now();
+    await new Promise(r => setTimeout(r, 600));
+    if (syncCfg){   // 戻る前に同期を済ませる（最大6秒）
+      clearTimeout(syncState.timer);
+      while (syncState.busy && Date.now() - t0 < 6000) await new Promise(r => setTimeout(r, 200));
+      await Promise.race([runSync(), new Promise(r => setTimeout(r, Math.max(0, 6000 - (Date.now() - t0))))]);
+    }
+    if (!cancelled) history.back();
+  })();
+  $("#ovClose").onclick = () => { cancelled = true; clearTimeout(timer); ov.remove(); };
 }
+
+/* ===================== 同期（GitHub 非公開リポジトリ） ===================== */
+const SYNC_PATH = "yomitai-data.json";
+let syncCfg = JSON.parse(localStorage.getItem("yomitai_sync") || "null");
+let syncState = {busy: false, again: false, last: +localStorage.getItem("yomitai_sync_last") || 0, err: "", timer: null};
+const keyCache = new Map();
+function syncBadge(){
+  if (!syncCfg) return "";
+  if (syncState.err) return ` ・ <span style="color:var(--accent)" title="${esc(syncState.err)}">☁︎ 同期エラー</span>`;
+  if (syncState.busy) return " ・ ☁︎ 同期中…";
+  if (!syncState.last) return " ・ ☁︎";
+  const d = new Date(syncState.last);
+  return ` ・ ☁︎ ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+function updateSyncUI(){
+  $("#syncStatus").innerHTML = !syncCfg ? "未設定です。下の「同期の設定」から設定してください。"
+    : syncState.err ? `<span style="color:var(--accent)">⚠️ ${esc(syncState.err)}</span>`
+    : syncState.busy ? "同期中…"
+    : syncState.last ? `✅ ${esc(syncCfg.repo)} と同期済み（${new Date(syncState.last).toLocaleString("ja-JP")}）` : "設定済み（まだ同期していません）";
+  $("#syNow").hidden = !syncCfg;
+  if (syncCfg){ $("#syRepo").value = syncCfg.repo; $("#syToken").value = syncCfg.token; $("#syPass").value = syncCfg.pass || ""; }
+  $("#stats") && render();
+}
+function scheduleSync(delay = 2500){
+  if (!syncCfg) return;
+  clearTimeout(syncState.timer);
+  syncState.timer = setTimeout(() => runSync(), delay);
+}
+/* --- base64 / 暗号化 --- */
+function b64enc(bytes){ let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); }
+function b64dec(str){ const bin = atob(str.replace(/\s/g, "")); const a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return a; }
+async function aesKey(pass, saltB64){
+  const k = pass + "|" + saltB64; if (keyCache.has(k)) return keyCache.get(k);
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey({name: "PBKDF2", salt: b64dec(saltB64), iterations: 210000, hash: "SHA-256"},
+    base, {name: "AES-GCM", length: 256}, false, ["encrypt", "decrypt"]);
+  keyCache.set(k, key); return key;
+}
+async function packData(obj, saltB64){
+  const plain = new TextEncoder().encode(JSON.stringify(obj));
+  if (!syncCfg.pass) return JSON.stringify(obj);
+  saltB64 = saltB64 || b64enc(crypto.getRandomValues(new Uint8Array(16)));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({name: "AES-GCM", iv}, await aesKey(syncCfg.pass, saltB64), plain));
+  return JSON.stringify({yomitaiEncrypted: 1, salt: saltB64, iv: b64enc(iv), data: b64enc(ct)});
+}
+async function unpackData(text){
+  const o = JSON.parse(text);
+  if (!o.yomitaiEncrypted) return {data: o, salt: null};
+  if (!syncCfg.pass) throw new Error("同期データは暗号化されています。合言葉を入れてください");
+  try{
+    const pt = await crypto.subtle.decrypt({name: "AES-GCM", iv: b64dec(o.iv)}, await aesKey(syncCfg.pass, o.salt), b64dec(o.data));
+    return {data: JSON.parse(new TextDecoder().decode(pt)), salt: o.salt};
+  }catch{ throw new Error("合言葉が違います（ほかの端末と同じ合言葉にしてください）"); }
+}
+/* --- GitHub API --- */
+async function gh(method, body, accept){
+  const r = await fetch(`https://api.github.com/repos/${syncCfg.repo}/contents/${SYNC_PATH}`, {
+    method, cache: "no-store",
+    headers: {"Authorization": "Bearer " + syncCfg.token, "Accept": accept || "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+      ...(body ? {"Content-Type": "application/json"} : {})},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return r;
+}
+function ghError(r){
+  if (r.status === 401) return "トークンが正しくないか、期限切れです";
+  if (r.status === 403) return "トークンに書き込み権限がありません（Contents を Read and write に）";
+  if (r.status === 404) return "リポジトリが見つかりません（名前と、トークンの対象リポジトリを確認）";
+  return "GitHubとの通信に失敗しました（" + r.status + "）";
+}
+async function pullRemote(){
+  const r = await gh("GET");
+  if (r.status === 404){
+    // ファイルがないのか、リポジトリが見つからないのかを確かめる
+    const rr = await fetch(`https://api.github.com/repos/${syncCfg.repo}`, {cache: "no-store", headers: {"Authorization": "Bearer " + syncCfg.token}});
+    if (!rr.ok) throw new Error(ghError(rr));
+    return {sha: null, data: null, salt: null};
+  }
+  if (!r.ok) throw new Error(ghError(r));
+  const j = await r.json();
+  let text;
+  if (j.content && j.encoding === "base64") text = new TextDecoder().decode(b64dec(j.content));
+  else { const raw = await gh("GET", null, "application/vnd.github.raw+json"); if (!raw.ok) throw new Error(ghError(raw)); text = await raw.text(); }
+  const u = await unpackData(text);
+  return {sha: j.sha, data: u.data, salt: u.salt};
+}
+/* --- 統合：同じ作品は新しく変更された方を採用、削除は記録で反映 --- */
+const stamp2 = it => it.updatedAt || it.added || 0;
+function mergeData(localItems, localTomb, remote){
+  const tomb = {...(remote.deleted || {})};
+  for (const [id, t] of Object.entries(localTomb)) tomb[id] = Math.max(tomb[id] || 0, t);
+  const byId = new Map();
+  for (const it of [...(remote.items || []), ...localItems]){
+    const ex = byId.get(it.id);
+    if (!ex || stamp2(it) > stamp2(ex)) byId.set(it.id, it);
+  }
+  let list = [...byId.values()].filter(it => !(tomb[it.id] >= stamp2(it)));
+  // 別々の端末で同じURLを登録していたら1件にまとめる
+  const byUrl = new Map(), now = Date.now();
+  for (const it of list.sort((a, b) => (a.added || 0) - (b.added || 0))){
+    const k = normUrl(it.url), ex = byUrl.get(k);
+    if (!ex){ byUrl.set(k, it); continue; }
+    const newer = stamp2(it) > stamp2(ex) ? it : ex;
+    for (const f of ["title", "author", "circle", "parody", "cover", "memo"]) if (!ex[f] && it[f]) ex[f] = it[f];
+    ex.tags = [...new Set([...(ex.tags || []), ...(it.tags || [])])];
+    ex.status = newer.status; ex.star = newer.star || ex.star;
+    ex.updatedAt = now; tomb[it.id] = now;
+  }
+  list = [...byUrl.values()];
+  for (const [id, t] of Object.entries(tomb)) if (now - t > 180 * 864e5) delete tomb[id];   // 半年以上前の削除記録は捨てる
+  return {items: list, deleted: tomb};
+}
+const signature = d => (d.items || []).map(i => i.id + ":" + stamp2(i)).sort().join(",") + "|" + Object.keys(d.deleted || {}).sort().join(",");
+async function runSync(){
+  if (!syncCfg) return;
+  if (syncState.busy){ syncState.again = true; return; }
+  if (document.querySelector("dialog[open]:not(#dlgMenu)")){ scheduleSync(4000); return; }   // 編集中は待つ
+  syncState.busy = true; syncState.err = ""; updateSyncUI();
+  try{
+    for (let attempt = 0; attempt < 3; attempt++){
+      const remote = await pullRemote();
+      const localItems = (await dbAll()).map(fill);
+      const merged = mergeData(localItems, getTomb(), remote.data || {});
+      merged.yomi = Object.assign({}, (remote.data && remote.data.yomi) || {}, settings.yomi);
+      // この端末に反映
+      const localMap = new Map(localItems.map(i => [i.id, i]));
+      const mergedIds = new Set(merged.items.map(i => i.id));
+      const changed = merged.items.filter(i => { const l = localMap.get(i.id); return !l || stamp2(l) !== stamp2(i) || JSON.stringify(l) !== JSON.stringify(i); });
+      const removed = localItems.filter(i => !mergedIds.has(i.id)).map(i => i.id);
+      if (changed.length) await dbPut(changed, false);
+      if (removed.length) await dbDel(removed, false);
+      setTomb(merged.deleted);
+      settings.yomi = merged.yomi; saveSettings();
+      if (changed.length || removed.length){ items = (await dbAll()).map(fill); index(); }
+      // GitHubに反映（違いがあるときだけ）
+      if (!remote.data || signature(remote.data) !== signature(merged) || JSON.stringify(remote.data.yomi || {}) !== JSON.stringify(merged.yomi)){
+        const content = await packData({version: 3, updated: Date.now(), ...merged}, remote.salt);
+        const r = await gh("PUT", {message: "sync " + new Date().toISOString(), content: b64enc(new TextEncoder().encode(content)), ...(remote.sha ? {sha: remote.sha} : {})});
+        if (r.status === 409 || r.status === 422){ continue; }   // 他の端末と同時に書き込んだ → やり直し
+        if (!r.ok) throw new Error(ghError(r));
+      }
+      syncState.last = Date.now(); localStorage.setItem("yomitai_sync_last", syncState.last);
+      if (changed.length || removed.length) toast(`☁︎ 同期しました（反映 ${changed.length + removed.length}件）`);
+      break;
+    }
+  }catch(e){ syncState.err = e.message || String(e); }
+  syncState.busy = false; updateSyncUI();
+  if (syncState.again){ syncState.again = false; scheduleSync(500); }
+}
+$("#sySave").onclick = async () => {
+  const repo = $("#syRepo").value.trim().replace(/^https?:\/\/github\.com\//, "").replace(/\.git$|\/$/g, "");
+  const token = $("#syToken").value.trim(), pass = $("#syPass").value;
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)){ toast("リポジトリは「ユーザー名/リポジトリ名」の形で入れてください", 3500); return; }
+  if (!token){ toast("トークンを入れてください"); return; }
+  if (!pass && !confirm("合言葉なしだと、暗号化せずに保存します（非公開リポジトリなので他人には見えませんが、GitHub上では中身を読める状態になります）。よろしいですか？")) return;
+  syncCfg = {repo, token, pass}; localStorage.setItem("yomitai_sync", JSON.stringify(syncCfg));
+  $("#syncSetup").open = false;
+  await runSync();
+  if (!syncState.err) toast("同期を設定しました", 3000);
+};
+$("#syNow").onclick = () => runSync();
+$("#syOff").onclick = () => {
+  if (!confirm("この端末の同期設定（トークンなど）を消します。登録データはこの端末に残ります。")) return;
+  syncCfg = null; localStorage.removeItem("yomitai_sync"); syncState.err = ""; updateSyncUI();
+};
+$("#btnMenu").addEventListener("click", updateSyncUI);
 
 /* 別のタブで追加・変更されたものを、このタブに戻ったときに読み直す */
 document.addEventListener("visibilitychange", async () => {
   if (document.visibilityState !== "visible" || !db || fetching || document.querySelector("dialog[open]")) return;
   items = (await dbAll()).map(fill); index(); render();
+  scheduleSync(300);
 });
 window.addEventListener("pageshow", e => { if (e.persisted && db) document.dispatchEvent(new Event("visibilitychange")); });
 
@@ -1400,6 +1600,7 @@ window.addEventListener("pageshow", e => { if (e.persisted && db) document.dispa
   }
   await handleAddParam();
   await handlePasteParam();
+  if (syncCfg) runSync();
 })();
 </script>
 </body>
