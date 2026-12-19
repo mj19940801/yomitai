@@ -16,6 +16,8 @@
   }
   *{box-sizing:border-box}
   [hidden]{display:none!important}
+#btnRefresh.spin{animation:spin .8s linear infinite;pointer-events:none;opacity:.7}
+@keyframes spin{to{transform:rotate(360deg)}}
   a.cover,a:has(>.fav),a:has(>.thumb){text-decoration:none}
   html,body{margin:0;background:var(--bg);color:var(--text);
     font:14px/1.5 -apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif}
@@ -185,6 +187,7 @@
       <span class="spacer"></span>
       <button class="primary" id="btnAdd">＋ 追加</button>
       <button id="btnView" title="表示切替（表紙 / リスト）">▦</button>
+      <button id="btnRefresh" title="更新（同期して最新の状態にする）">🔄</button>
       <button id="btnRandom" title="未読からランダムに1件開く">🎲</button>
       <button id="btnMenu" title="設定・データ管理">⋯</button>
     </div>
@@ -1537,7 +1540,8 @@ function mergeData(localItems, localTomb, remote){
 }
 const signature = d => (d.items || []).map(i => i.id + ":" + stamp2(i)).sort().join(",") + "|" + Object.keys(d.deleted || {}).sort().join(",");
 async function runSync(){
-  if (!syncCfg) return;
+  let applied = 0;
+  if (!syncCfg) return applied;
   if (syncState.busy){ syncState.again = true; return; }
   if (document.querySelector("dialog[open]:not(#dlgMenu)")){ scheduleSync(4000); return; }   // 編集中は待つ
   syncState.busy = true; syncState.err = ""; updateSyncUI();
@@ -1565,13 +1569,33 @@ async function runSync(){
         if (!r.ok) throw new Error(ghError(r));
       }
       syncState.last = Date.now(); localStorage.setItem("yomitai_sync_last", syncState.last);
-      if (changed.length || removed.length) toast(`☁︎ 同期しました（反映 ${changed.length + removed.length}件）`);
+      applied = changed.length + removed.length;
+      if (applied) toast(`☁︎ 同期しました（反映 ${applied}件）`);
       break;
     }
   }catch(e){ syncState.err = e.message || String(e); }
   syncState.busy = false; updateSyncUI();
   if (syncState.again){ syncState.again = false; scheduleSync(500); }
+  return applied;
 }
+/* 🔄 更新ボタン：同期して、最新の状態で表示し直す */
+$("#btnRefresh").onclick = async () => {
+  const b = $("#btnRefresh");
+  if (b.classList.contains("spin")) return;
+  b.classList.add("spin");
+  try{
+    let n = 0;
+    if (syncCfg){
+      clearTimeout(syncState.timer);
+      while (syncState.busy) await new Promise(r => setTimeout(r, 200));
+      n = await runSync();
+    }
+    items = (await dbAll()).map(fill); index(); render();
+    if (!syncCfg) toast("表示を更新しました（同期は未設定です：⋯メニューで設定できます）", 3500);
+    else if (syncState.err) toast("⚠️ 同期できませんでした：" + syncState.err, 5000);
+    else if (!n) toast("☁︎ 最新の状態です");
+  } finally { b.classList.remove("spin"); }
+};
 $("#sySave").onclick = async () => {
   const repo = $("#syRepo").value.trim().replace(/^https?:\/\/github\.com\//, "").replace(/\.git$|\/$/g, "");
   const token = $("#syToken").value.trim(), pass = $("#syPass").value;
