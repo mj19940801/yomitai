@@ -401,18 +401,25 @@
     </div>
     <p class="hint" id="fromPageOff">このページをネット上（https）に置いて開くと、ここに追加の方法が表示されます。</p>
 
-    <h3>登録済みのものの表紙をまとめて取得（パソコン）</h3>
+    <div id="pcSection">
+    <h3>全部のページを自動で読み取る（パソコン）</h3>
     <div id="helperOn" hidden>
-      <p class="hint">✅ 補助プログラムに接続しています。取得したあと「バックアップ」→ iPhoneで「バックアップから復元」すると、iPhone側にも表紙が入ります。</p>
+      <p class="hint">✅ 補助プログラムに接続しています。<b>このページでも同期を設定しておくと</b>、取得した表紙・タイトルは自動でiPhoneに届きます。</p>
+      <p class="hint" id="browserStatus"></p>
+      <div class="row" id="browserBtns" hidden>
+        <button type="button" id="btnLogin">① 年齢確認・ログイン用のEdgeを開く</button>
+        <button type="button" id="btnLoginDone">② 終わった（閉じる）</button>
+      </div>
       <div class="row">
-        <button type="button" id="btnFetchAll">まだ表紙がないものを全部取得</button>
+        <button type="button" class="primary" id="btnFetchAll">表紙・タイトルがないものを全部取得</button>
         <button type="button" id="btnFetchRetry">取得に失敗したものを再試行</button>
       </div>
     </div>
     <div id="helperOff">
       <p class="hint">iPhone単体では、ブラウザの制限で登録済みのURLの表紙をまとめて取ることはできません。<br>
       ・<b>少しずつ：</b>「表紙なし」で絞り込み → 開く → ブックマークレット<br>
-      ・<b>まとめて：</b>iPhoneで「バックアップ」→ Windowsで <code>start.bat</code> を起動して開いたページで「復元」→「まだ表紙がないものを全部取得」→「バックアップ」→ iPhoneで「復元」</p>
+      ・<b>まとめて：</b>Windowsで <code>start.bat</code> を起動 → 開いたページ（localhost:8765）で同期を設定 → この欄のボタンで全部取得。結果は同期でiPhoneに届きます。</p>
+    </div>
     </div>
 
     <h3>☁︎ iPhoneとPCの同期（GitHub）</h3>
@@ -1145,7 +1152,7 @@ let fetchStop = false, fetching = false;
 async function fetchMeta(list, force){
   if (!helper){ toast("補助プログラムが起動していません（⋯メニュー参照）"); return; }
   if (fetching){ toast("取得中です。終わってから実行してください"); return; }
-  const todo = list.filter(it => force || !it.cover);
+  const todo = list.filter(it => (force || !it.cover || !it.title) && classify(it) === "work");
   if (!todo.length){ toast("取得が必要なものはありません"); return; }
   fetching = true; fetchStop = false;
   let done = 0, ok = 0, pending = [];
@@ -1161,7 +1168,7 @@ async function fetchMeta(list, force){
       it.metaTried = Date.now();
       if (m && (m.image || m.title || m.author)){
         ok++; it.metaFailed = false;
-        if (m.image && (force || !it.cover)) it.cover = m.image;
+        if (m.image && /^https?:\/\//i.test(m.image) && (force || !it.cover)) it.cover = m.image;
         if (m.title && (force || !it.title)) it.title = cleanTitle(m.title, it.url);
         if (m.author && (force || !it.author)) it.author = m.author;
         applyParsed(it);
@@ -1177,7 +1184,13 @@ async function fetchMeta(list, force){
   toast(`取得完了：成功 ${ok} / ${done}件` + (done - ok ? `（失敗分はブックマークレットか手入力で）` : ""), 4000);
 }
 $("#progStop").onclick = () => { fetchStop = true; };
-$("#btnFetchAll").onclick = () => { $("#dlgMenu").close(); fetchMeta(items.filter(i => !i.cover && !i.metaFailed), false); };
+$("#btnFetchAll").onclick = () => { $("#dlgMenu").close(); fetchMeta(items.filter(i => (!i.cover || !i.title) && !i.metaFailed), false); };
+async function browserCall(path, okMsg){
+  try{ const r = await fetch(path); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); toast(okMsg, 4000); }
+  catch(e){ toast("失敗しました: " + e.message, 5000); }
+}
+$("#btnLogin").onclick = () => browserCall("/api/browser/login", "Edgeのウィンドウが開きます。サイトを開いて年齢確認を通したら②を押してください");
+$("#btnLoginDone").onclick = () => browserCall("/api/browser/done", "閉じました。確認を通した状態で取得できます");
 $("#btnFetchRetry").onclick = () => { $("#dlgMenu").close(); fetchMeta(items.filter(i => i.metaFailed), true); };
 
 /* ===================== メニュー ===================== */
@@ -1307,6 +1320,7 @@ document.addEventListener("keydown", e => {
 function setHelper(on){
   helper = on;
   $("#helperOn").hidden = !on; $("#helperOff").hidden = on;
+  if (on){ const d = $("#dlgMenu h2"); d.after($("#pcSection")); }   // パソコンでは先頭に
   document.querySelectorAll(".needs-helper").forEach(b => b.hidden = !on);
   document.querySelectorAll(".helper-off-note").forEach(b => b.hidden = on);
 }
@@ -1596,7 +1610,14 @@ window.addEventListener("pageshow", e => { if (e.persisted && db) document.dispa
   checkBackup();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   if (/^https?:$/.test(location.protocol) && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)){
-    try{ const r = await fetch("/api/ping"); setHelper(r.ok); }catch{ setHelper(false); }
+    try{
+      const r = await fetch("/api/ping"); const j = r.ok ? await r.json() : {};
+      setHelper(r.ok);
+      $("#browserBtns").hidden = !j.browser;
+      $("#browserStatus").innerHTML = j.browser
+        ? "🌐 ブラウザ自動操作：<b>有効</b>（Edgeで実際にページを開いて読み取ります）。年齢確認があるサイトは、先に①で一度確認を通してください。"
+        : "🌐 ブラウザ自動操作：<b>無効</b>。同じフォルダの <code>setup.bat</code> を一度実行して、補助プログラムを起動し直すと有効になります（hitomi.la や年齢確認のあるサイトに必要）。";
+    }catch{ setHelper(false); }
   }
   await handleAddParam();
   await handlePasteParam();

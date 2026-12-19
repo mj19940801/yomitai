@@ -5,8 +5,12 @@
 - 登録したページから 表紙画像 / タイトル / 作者 を読み取る (/api/meta)
 - 直リンクが禁止された表紙画像を代わりに取ってくる (/api/img)
 
-Python 3 の標準機能だけで動きます（ライブラリの追加インストール不要）。
-Windows では start.bat をダブルクリックで起動できます。
+Python 3 の標準機能だけで動きます。Windows では start.bat をダブルクリックで起動できます。
+
+setup.bat を一度実行すると（Playwright をインストール）、ブラウザ自動操作が有効になります。
+普通の読み取りで表紙・タイトルが取れないページは、Windows に入っている Edge を裏で動かして
+実際にページを開き、ブックマークレットと同じ読み取りをします。年齢確認などの状態は
+同じフォルダの browser-profile に保存されます（このパソコンの中だけ）。
 このパソコンの中だけで動き、外からは接続できません（127.0.0.1 限定）。
 
 年齢確認ページに阻まれて取得できないサイトがある場合は、同じフォルダに
@@ -14,7 +18,7 @@ cookies.json を作ると、そのサイトへのアクセス時にCookieを付�
   例: {"example.com": "age_check=1; adult=1"}
 （ブラウザの開発者ツール等で、そのサイトの年齢確認後のCookie名を確認してください）
 """
-import gzip, html, json, os, re, sys, threading, webbrowser, zlib
+import asyncio, gzip, html, json, os, re, sys, threading, webbrowser, zlib
 import urllib.request, urllib.error
 from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -170,6 +174,164 @@ def get_meta(url):
         "site": site,
     }
 
+# ===================== ブラウザ自動操作（Edge を裏で動かす） =====================
+# setup.bat（pip install playwright）を実行していれば有効になります。
+try:
+    from playwright.async_api import async_playwright
+    HAS_PW = True
+except Exception:
+    HAS_PW = False
+
+PROFILE_DIR = os.path.join(HERE, "browser-profile")   # 年齢確認などの状態はここに保存されます
+SESSION_FILE = os.path.join(PROFILE_DIR, "yomitai-session-cookies.json")  # ブラウザを閉じると消えるクッキーの控え
+
+# ブックマークレットと同じ読み取り処理
+EXTRACT_JS = r"""() => {
+  const m = s => { const e = document.querySelector(s); return e ? (e.getAttribute('content') || '') : ''; };
+  let a = m('meta[name="author"]');
+  try { document.querySelectorAll('script[type="application/ld+json"]').forEach(s => {
+    const j = JSON.parse(s.textContent); [].concat(j['@graph'] || j).forEach(x => {
+      if (!a && x && x.author) a = [].concat(x.author).map(v => v.name || v).join('、'); }); }); } catch (e) {}
+  let i = m('meta[property="og:image"]') || m('meta[property="og:image:url"]') || m('meta[name="twitter:image"]');
+  if (!i) { let b = 0; document.querySelectorAll('img').forEach(g => {
+    const r = g.getBoundingClientRect(), c = g.currentSrc || g.src, z = r.width * r.height;
+    if (z > b && r.width >= 80 && r.height >= 80 && r.top < innerHeight * 2 && /^https?:/.test(c) && !/logo|icon|avatar|banner|sprite/i.test(c)) { b = z; i = c; } }); }
+  try { if (i) i = new URL(i, location.href).href; } catch (e) {}
+  const gj = document.querySelector('#gj');
+  return { title: (gj && gj.textContent.trim()) || m('meta[property="og:title"]') || document.title || '', image: i || '', author: a || '' };
+}"""
+
+GATE = re.compile(r"年齢|18歳|成人向け|age verif|are you 18|just a moment|attention required|cloudflare|access denied|403 forbidden", re.I)
+
+class BrowserWorker:
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
+        threading.Thread(target=self.loop.run_forever, daemon=True).start()
+        self.pw = self.ctx = None
+        self.headed = False
+        self.lock = self.sem = None
+        self.error = ""
+
+    def run(self, coro, timeout=90):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
+
+    async def _ensure(self, headed):
+        if self.lock is None:
+            self.lock, self.sem = asyncio.Lock(), asyncio.Semaphore(3)
+        async with self.lock:
+            if self.ctx and (self.headed == headed or (self.headed and not headed)):
+                return self.ctx
+            if self.ctx:
+                await self.ctx.close(); self.ctx = None
+            if not self.pw:
+                self.pw = await async_playwright().start()
+            base = dict(user_data_dir=PROFILE_DIR, headless=not headed, locale="ja-JP",
+                        viewport={"width": 1280, "height": 900})
+            exe = os.environ.get("YOMITAI_BROWSER_PATH")
+            tries = [dict(executable_path=exe)] if exe else [dict(channel="msedge"), dict(channel="chrome"), {}]
+            last = None
+            for extra in tries:
+                try:
+                    self.ctx = await self.pw.chromium.launch_persistent_context(**base, **extra)
+                    break
+                except Exception as e:
+                    last = e
+            if not self.ctx:
+                self.error = "Edge / Chrome を起動できませんでした: " + str(last)[:200]
+                raise RuntimeError(self.error)
+            self.headed, self.error = headed, ""
+            ctx = self.ctx
+            try:   # 前回の年齢確認（閉じると消えるタイプのクッキー）を戻す
+                with open(SESSION_FILE, encoding="utf-8") as f:
+                    await ctx.add_cookies(json.load(f))
+            except Exception:
+                pass
+            def closed(*_):   # ウィンドウを手で閉じられたとき
+                if self.ctx is ctx:
+                    self.ctx, self.headed = None, False
+            ctx.on("close", closed)
+            return self.ctx
+
+    async def _meta(self, url):
+        ctx = await self._ensure(False)
+        async with self.sem:
+            page = await ctx.new_page()
+            try:
+                await page.goto(url, wait_until="domcontentloaded", timeout=25000)
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=6000)
+                except Exception:
+                    pass
+                await page.wait_for_timeout(400)
+                return await page.evaluate(EXTRACT_JS)
+            finally:
+                await page.close()
+
+    async def _save_cookies(self, ctx):
+        try:
+            ck = [c for c in await ctx.cookies() if c.get("expires", -1) in (-1, None)]
+            with open(SESSION_FILE, "w", encoding="utf-8") as f:
+                json.dump(ck, f)
+        except Exception:
+            pass
+
+    async def _autosave(self, ctx):
+        while self.ctx is ctx and self.headed:
+            await asyncio.sleep(3)
+            if self.ctx is ctx:
+                await self._save_cookies(ctx)
+
+    async def _login(self):
+        ctx = await self._ensure(True)
+        asyncio.ensure_future(self._autosave(ctx))
+        page = await ctx.new_page()
+        await page.set_content("<meta charset=utf-8><body style='font:16px sans-serif;padding:40px;line-height:1.8'>"
+            "<h2>年齢確認・ログイン用のウィンドウです</h2><p>このウィンドウで、よく使う同人誌サイトを開いて年齢確認を通しておいてください"
+            "（アドレスバーにサイトのURLを入力）。<br>終わったら「あとで読む」の画面で「終わった」を押してください。</p></body>")
+        await page.bring_to_front()
+
+    async def _done(self):
+        if self.lock is None:
+            return
+        async with self.lock:
+            if self.ctx:
+                await self._save_cookies(self.ctx)
+                await self.ctx.close(); self.ctx = None
+            self.headed = False
+
+    def meta(self, url):  return self.run(self._meta(url))
+    def login(self):      return self.run(self._login(), 60)
+    def done(self):       return self.run(self._done(), 30)
+
+BROWSER = BrowserWorker() if HAS_PW else None
+
+def get_meta_best(url):
+    """まず普通に取得し、表紙・タイトルが取れない／年齢確認ページだったときはブラウザで開いて読む"""
+    m, err = None, None
+    try:
+        m = get_meta(url)
+    except Exception as e:
+        err = e
+    need = (not m) or (not m.get("image")) or (not m.get("title")) or bool(GATE.search((m or {}).get("title", "")))
+    if need and BROWSER:
+        try:
+            b = BROWSER.meta(url)
+            if b and (b.get("title") or b.get("image")):
+                m = m or {"title": "", "image": "", "author": "", "site": ""}
+                if b.get("image") and b["image"].startswith("http"):
+                    m["image"] = b["image"]
+                # 実際に表示されたタイトル（Safariのタブと同じもの）を優先。ただし年齢確認画面のタイトルは使わない
+                if b.get("title") and not (GATE.search(b["title"]) and m.get("title") and not GATE.search(m["title"])):
+                    m["title"] = b["title"].strip()
+                if b.get("author") and not m.get("author"):
+                    m["author"] = b["author"]
+                m["via"] = "browser"
+        except Exception as e:
+            err = err or e
+    if not m:
+        raise err or RuntimeError("取得できませんでした")
+    return m
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass  # 閲覧したURLをログに残さない
@@ -195,11 +357,19 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b)
         elif u.path == "/api/ping":
-            self.send_json(200, {"ok": True})
+            self.send_json(200, {"ok": True, "browser": HAS_PW, "browserError": BROWSER.error if BROWSER else ""})
+        elif u.path in ("/api/browser/login", "/api/browser/done"):
+            if not BROWSER:
+                self.send_json(400, {"error": "setup.bat を実行してください"}); return
+            try:
+                (BROWSER.login if u.path.endswith("login") else BROWSER.done)()
+                self.send_json(200, {"ok": True})
+            except Exception as e:
+                self.send_json(500, {"error": str(e)[:300]})
         elif u.path == "/api/meta":
             url = (q.get("url") or [""])[0]
             try:
-                self.send_json(200, get_meta(url))
+                self.send_json(200, get_meta_best(url))
             except urllib.error.HTTPError as e:
                 self.send_json(502, {"error": f"HTTP {e.code}"})
             except Exception as e:
@@ -234,6 +404,7 @@ def main():
     print("=" * 50)
     print(" あとで読む 補助プログラム 起動中")
     print(f" ブラウザで開く: {url}")
+    print(" ブラウザ自動操作:", "有効（Edge を裏で使います）" if HAS_PW else "無効（setup.bat を実行すると有効になります）")
     print(" 終了するには このウィンドウを閉じるか Ctrl+C")
     print("=" * 50)
     if "--no-browser" not in sys.argv:
