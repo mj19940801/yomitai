@@ -78,11 +78,13 @@ class MetaParser(HTMLParser):
         self._in_title = self._in_ld = False
         self._buf = []
         self.imgs, self.bg = [], []
-        self.toks, self._skip, self._a = [], [], None   # 作者・サークル読み取り用（本文の文字とリンクの並び）
+        self.toks, self._skip, self._a, self._h = [], [], None, 0   # 作者・サークル読み取り用（本文の文字とリンクの並び）
     def handle_starttag(self, tag, attrs):
         a = {k.lower(): (v or "") for k, v in attrs}
         if tag in SKIP_TAGS:
             self._skip.append(tag)
+        elif tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            self._h += 1
         elif tag == "a" and not self._skip:
             self._a = [a.get("href", ""), [], False]
         elif tag in ("span", "div") and self._a is not None and "name" in a.get("class", "").split():
@@ -116,6 +118,8 @@ class MetaParser(HTMLParser):
             self.toks.append(("a", self._a[0], " ".join(self._a[1]))); self._a = None
         elif tag in ("span", "div") and self._a is not None and self._a[2]:
             self._a[2] = None   # name 部分の終わり。以降（件数）は無視
+        elif tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            self._h = max(0, self._h - 1)
         elif tag in END_BLOCKS and not self._skip:
             self.toks.append(("e", tag))
         if tag == "title" and self._in_title:
@@ -131,7 +135,7 @@ class MetaParser(HTMLParser):
             if self._a[2] is not None:
                 self._a[1].append(d.strip())
         else:
-            self.toks.append(("t", d.strip()))
+            self.toks.append(("h" if self._h else "t", d.strip()))   # 見出しの文字は欄の名前として扱わない
 
 SKIP_TAGS = {"script", "style", "noscript", "nav", "header", "footer", "aside", "select", "template", "title"}
 END_BLOCKS = {"tr", "dl", "table", "ul", "ol", "dd", "div", "p"}
@@ -141,14 +145,16 @@ PEOPLE_LABELS = {
     "parody": re.compile(r"^(?:原作|パロディ|シリーズ|parod(?:y|ies)|series)\s*(?:[:：]\s*(.{1,40}))?$", re.I),
 }
 PEOPLE_HREFS = {
-    "author": re.compile(r"/(artists?|authors?|writers?|mangaka)/|[?&](artist|author)=|artist:", re.I),
+    "author": re.compile(r"/(artists?|authors?|writers?|mangaka|cartoonists?)/|[?&](artist|author)=|artist:", re.I),
     "circle": re.compile(r"/(groups?|circles?)/|[?&](group|circle)=|group:", re.I),
     "parody": re.compile(r"/(parod(y|ies)|series)/|parody:", re.I),
 }
 
+JUNK_NAME = re.compile(r"^(もっと見る|もっと|一覧|すべて|すべて見る|全て見る|more|view all|see all|»|›|>)$", re.I)
+
 def clean_name(t):
     t = re.sub(r"\s+[\(（]?\d[\d,.]*[kK]?[\)）]?$|[\(（]\d[\d,.]*[kK]?[\)）]$", "", re.sub(r"\s+", " ", html.unescape(t)).strip()).strip()
-    return t if len(t) <= 50 else ""
+    return t if len(t) <= 50 and not JUNK_NAME.match(t) else ""
 
 def people_from_tokens(toks):
     """「作者：」「サークル：」などの欄、なければ /artist/ /circle/ へのリンクから読み取る（index.html の PEOPLE_JS と同じ考え方）"""
@@ -176,6 +182,8 @@ def people_from_tokens(toks):
                         got.append(n)
                     if len(got) >= 6:
                         break
+                elif u[0] == "h":
+                    break
                 elif u[0] == "t":
                     if is_label(u[1]) or len(u[1]) > 25:
                         break
@@ -244,16 +252,20 @@ def get_meta(url):
             authors += names_from_ld(json.loads(s))
         except Exception:
             pass
+    # サイト名がそのまま作者として書かれている場合（WordPressの投稿者など）は使わない
+    tail = re.split(r"\s[-|｜–—]\s", p.title)[-1]
+    siteish = lambda v: (tail != p.title and v in tail) or (site and v == site)
+    authors = [a for a in authors if not siteish(a)]
     if not authors:
         for k in ("author", "book:author", "article:author", "dc.creator", "twitter:creator"):
             v = m.get(k)
-            if v and not v.startswith("http") and not v.startswith("@"):
+            if v and not v.startswith("http") and not v.startswith("@") and not siteish(v):
                 authors = [v]; break
     people = people_from_tokens(p.toks)
     return {
         "title": html.unescape(title).strip(),
         "image": urljoin(final, html.unescape(image)) if image else "",
-        "author": "、".join(dict.fromkeys(authors)) or people["author"],
+        "author": people["author"] or "、".join(dict.fromkeys(authors)),
         "circle": people["circle"],
         "parody": people["parody"],
         "site": site,
@@ -271,7 +283,7 @@ PROFILE_DIR = os.path.join(HERE, "browser-profile")   # 年齢確認などの状
 SESSION_FILE = os.path.join(PROFILE_DIR, "yomitai-session-cookies.json")  # ブラウザを閉じると消えるクッキーの控え
 
 # ブックマークレットと同じ読み取り処理（index.html の PEOPLE_JS と同じもの）
-PEOPLE_JS = r"""function(){var T=[],SK=/^(SCRIPT|STYLE|NOSCRIPT|NAV|HEADER|FOOTER|ASIDE|SELECT|TEMPLATE)$/,EB=/^(TR|DL|TABLE|UL|OL|DD|DIV|P)$/,L={author:/^(?:作者|作家|著者|漫画家|作者名|アーティスト|artists?|authors?)\s*(?:[:：]\s*(.{1,40}))?$/i,circle:/^(?:サークル|サークル名|circles?|groups?)\s*(?:[:：]\s*(.{1,40}))?$/i,parody:/^(?:原作|パロディ|シリーズ|parod(?:y|ies)|series)\s*(?:[:：]\s*(.{1,40}))?$/i},H={author:/\/(artists?|authors?|writers?|mangaka)\/|[?&](artist|author)=|artist:/i,circle:/\/(groups?|circles?)\/|[?&](group|circle)=|group:/i,parody:/\/(parod(y|ies)|series)\/|parody:/i},K=['author','circle','parody'],R={};var cl=function(s){s=s.replace(/\s+/g,' ').trim().replace(/\s+[\(（]?\d[\d,.]*[kK]?[\)）]?$|[\(（]\d[\d,.]*[kK]?[\)）]$/,'').trim();return s.length<=50?s:''};var lab=function(s){return K.some(function(k){return L[k].test(s)})};(function w(n){for(var c=n.firstChild;c;c=c.nextSibling){if(c.nodeType==3){var s=c.textContent.trim();if(s)T.push(['t',s])}else if(c.nodeType==1&&!SK.test(c.tagName)){if(c.tagName=='A'){var nm=c.querySelector('.name');T.push(['a',c.getAttribute('href')||'',(nm||c).textContent])}else{w(c);if(EB.test(c.tagName))T.push(['e',c.tagName.toLowerCase()])}}}})(document.body);K.forEach(function(k){var g=[];for(var i=0;i<T.length&&!g.length;i++){var t=T[i];if(t[0]!='t')continue;var m=t[1].match(L[k]);if(!m)continue;if(m[1]){if(cl(m[1]))g.push(cl(m[1]));continue}for(var j=i+1;j<T.length&&j<i+80;j++){var u=T[j];if(u[0]=='a'){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n);if(g.length>=6)break}else if(u[0]=='t'){if(lab(u[1])||u[1].length>25)break}else if(/^(tr|dl|table)$/.test(u[1])||(g.length&&/^(ul|ol|dd|div|p)$/.test(u[1])))break}}if(!g.length){T.forEach(function(u){if(u[0]!='a')return;var h=u[1];try{h=decodeURIComponent(h)}catch(e){}if(H[k].test(h)){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n)}});if(g.length>4)g=[]}R[k]=g.slice(0,4).join('、')});return R}"""
+PEOPLE_JS = r"""function(){var T=[],SK=/^(SCRIPT|STYLE|NOSCRIPT|NAV|HEADER|FOOTER|ASIDE|SELECT|TEMPLATE)$/,EB=/^(TR|DL|TABLE|UL|OL|DD|DIV|P)$/,L={author:/^(?:作者|作家|著者|漫画家|作者名|アーティスト|artists?|authors?)\s*(?:[:：]\s*(.{1,40}))?$/i,circle:/^(?:サークル|サークル名|circles?|groups?)\s*(?:[:：]\s*(.{1,40}))?$/i,parody:/^(?:原作|パロディ|シリーズ|parod(?:y|ies)|series)\s*(?:[:：]\s*(.{1,40}))?$/i},H={author:/\/(artists?|authors?|writers?|mangaka|cartoonists?)\/|[?&](artist|author)=|artist:/i,circle:/\/(groups?|circles?)\/|[?&](group|circle)=|group:/i,parody:/\/(parod(y|ies)|series)\/|parody:/i},K=['author','circle','parody'],R={};var cl=function(s){s=s.replace(/\s+/g,' ').trim().replace(/\s+[\(（]?\d[\d,.]*[kK]?[\)）]?$|[\(（]\d[\d,.]*[kK]?[\)）]$/,'').trim();return s.length<=50&&!/^(もっと見る|もっと|一覧|すべて|すべて見る|全て見る|more|view all|see all|»|›|>)$/i.test(s)?s:''};var lab=function(s){return K.some(function(k){return L[k].test(s)})};(function w(n){for(var c=n.firstChild;c;c=c.nextSibling){if(c.nodeType==3){var s=c.textContent.trim();if(s)T.push([/^H[1-6]$/.test(n.tagName)?'h':'t',s])}else if(c.nodeType==1&&!SK.test(c.tagName)){if(c.tagName=='A'){var nm=c.querySelector('.name');T.push(['a',c.getAttribute('href')||'',(nm||c).textContent])}else{w(c);if(EB.test(c.tagName))T.push(['e',c.tagName.toLowerCase()])}}}})(document.body);K.forEach(function(k){var g=[];for(var i=0;i<T.length&&!g.length;i++){var t=T[i];if(t[0]!='t')continue;var m=t[1].match(L[k]);if(!m)continue;if(m[1]){if(cl(m[1]))g.push(cl(m[1]));continue}for(var j=i+1;j<T.length&&j<i+80;j++){var u=T[j];if(u[0]=='a'){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n);if(g.length>=6)break}else if(u[0]=='h')break;else if(u[0]=='t'){if(lab(u[1])||u[1].length>25)break}else if(/^(tr|dl|table)$/.test(u[1])||(g.length&&/^(ul|ol|dd|div|p)$/.test(u[1])))break}}if(!g.length){T.forEach(function(u){if(u[0]!='a')return;var h=u[1];try{h=decodeURIComponent(h)}catch(e){}if(H[k].test(h)){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n)}});if(g.length>4)g=[]}R[k]=g.slice(0,4).join('、')});return R}"""
 EXTRACT_JS = r"""() => {
   const m = s => { const e = document.querySelector(s); return e ? (e.getAttribute('content') || '') : ''; };
   let a = m('meta[name="author"]');
@@ -285,8 +297,10 @@ EXTRACT_JS = r"""() => {
   try { if (i) i = new URL(i, location.href).href; } catch (e) {}
   const gj = document.querySelector('#gj');
   let R = {}; try { R = (PEOPLE)(); } catch (e) {}
+  const tail = document.title.split(/\s[-|｜–—]\s/).pop();
+  const siteish = v => v && ((tail !== document.title && tail.includes(v)) || v === m('meta[property="og:site_name"]'));
   return { title: (gj && gj.textContent.trim()) || m('meta[property="og:title"]') || document.title || '', image: i || '',
-           author: a || R.author || '', circle: R.circle || '', parody: R.parody || '' };
+           author: R.author || (siteish(a) ? '' : a) || '', circle: R.circle || '', parody: R.parody || '' };
 }""".replace("(PEOPLE)", "(" + PEOPLE_JS + ")")
 
 GATE = re.compile(r"年齢|18歳|成人向け|age verif|are you 18|just a moment|attention required|cloudflare|access denied|403 forbidden", re.I)
