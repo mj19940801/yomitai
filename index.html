@@ -251,6 +251,10 @@
 <dialog id="dlgAdd">
   <form method="dialog" class="dlg">
     <h2>URLをまとめて追加</h2>
+    <div id="pasteNote" class="banner" hidden>
+      <span style="flex:1">ショートカットで取ったタイトルを反映します。「読み込む」を押すか、下の欄を長押しして「ペースト」→「追加」。</span>
+      <button type="button" class="primary" id="pasteFromClip">読み込む</button>
+    </div>
     <textarea id="addText" placeholder="URLを貼り付け（何行でもOK。文章にURLが混ざっていても抽出します）&#10;&#10;https://example.com/works/123&#10;[サークル (作者)] タイトル (原作)	https://example.com/works/456"></textarea>
     <div class="row">
       <label style="flex:1">タグ（任意・スペース区切り）<input type="text" id="addTags" placeholder="例: 新刊 イベント名"></label>
@@ -373,6 +377,27 @@
         ③ 画面下の ⓘ →「<b>共有シートに表示</b>」をオン、名前を「あとで読む」に<br>
         <b>使い方：</b>Safariの共有ボタン →「あとで読む」</p>
       <div class="row"><button type="button" id="copySc">JSをコピー</button></div>
+    </div>
+    <div id="titleSc" hidden>
+      <h3>ページタイトルをまとめて取得（ショートカットApp・試作）</h3>
+      <p class="hint">Safariのタブ一覧に出るのと同じページタイトルを、まとめて取ってきます。最初に一度だけショートカットを作ってください。</p>
+      <details><summary class="hint" style="cursor:pointer"><b>ショートカットの作り方（タップで開く）</b></summary>
+      <p class="hint">ショートカットAppで「＋」→ 名前を「<b>タイトル取得</b>」にして、次のアクションを上から順に追加します。<br>
+        ①「<b>クリップボードを取得</b>」<br>
+        ②「<b>テキストを分割</b>」→ 区切り文字を「<b>改行</b>」に<br>
+        ③「<b>各項目を繰り返す</b>」<br>
+        ④（繰り返しの中に）「<b>Safari Webページの詳細を取得</b>」→「詳細」を「<b>名前</b>」に、入力を「<b>繰り返し項目</b>」に<br>
+        ⑤（繰り返しの中に）「<b>テキスト</b>」→ 中身を「<b>繰り返し項目</b>」「スペース」「<b>Webページの詳細</b>」の順に<br>
+        ⑥（「繰り返しの終了」の下に）「<b>テキストを結合</b>」→ 区切り文字を「<b>改行</b>」に<br>
+        ⑦「<b>クリップボードにコピー</b>」<br>
+        ⑧「<b>URLを開く</b>」→ 下の「アドレスをコピー」で写したアドレスを貼り付け</p>
+      <div class="row"><button type="button" id="copyPasteUrl">⑧のアドレスをコピー</button></div>
+      </details>
+      <div class="row" style="margin-top:8px">
+        <label>一度に <select id="scBatch"><option>50</option><option selected>100</option><option>200</option></select> 件</label>
+        <button type="button" class="primary" id="runTitleSc">タイトルのないURLを渡して実行</button>
+      </div>
+      <p class="hint" id="scRemain"></p>
     </div>
     <p class="hint" id="fromPageOff">このページをネット上（https）に置いて開くと、ここに追加の方法が表示されます。</p>
 
@@ -507,7 +532,7 @@ function prettyUrl(u){
 }
 /* 「タイトル | サイト名」「タイトル - E-Hentai Galleries」などの末尾のサイト名を除く */
 /* ページタイトルの前後に付いたサイト名・分類（【エロ同人誌】〜 | サイト名 など）を除く */
-const JUNK = /エロ|同人|漫画|マンガ|まんが|コミック|無料|成年|r-?18|hentai|doujin|read online|まとめ|読み放題|galleries|gallery|オンライン/i;
+const JUNK = /へんたい|ヘンタイ|エロ|同人|漫画|マンガ|まんが|コミック|無料|成年|r-?18|hentai|doujin|read online|まとめ|読み放題|galleries|gallery|オンライン/i;
 function cleanTitle(t, u){
   t = (t || "").trim();
   const lab = (domainOf(u).split(".").slice(-2, -1)[0] || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
@@ -515,7 +540,9 @@ function cleanTitle(t, u){
   t = t.replace(/\s+-\s+read online\b.*$/i, "").trim();
   for (let k = 0; k < 4; k++){
     // 末尾: 「 | サイト名」「｜サイト名」「 - サイト名」
-    const m = t.match(/^(.*?\S)\s*[|｜]\s*([^|｜]+)$/) || t.match(/^(.*\S)\s+[\-–—]\s+(.+)$/);
+    const bar = t.match(/^(.*?\S)\s*[|｜]\s*([^|｜]+)$/);
+    if (bar && (isSiteName(bar[2]) || (bar[2].trim().length <= 20 && bar[1].trim().length >= 4))){ t = bar[1].trim(); continue; }
+    const m = t.match(/^(.*\S)\s+[\-–—]\s+(.+)$/);
     if (m && isSiteName(m[2])){ t = m[1].trim(); continue; }
     // 先頭: 「【エロ同人誌】」「[エロ漫画]」「エロ同人誌：」
     const h = t.match(/^\s*[【\[［]([^】\]］]*)[】\]］]\s*(.+)$/);
@@ -668,18 +695,28 @@ function cleanUrl(u){ return u.replace(/[.,;、。]+$/, ""); }
 
 async function addEntries(entries, tags){
   const now = Date.now(), fresh = [], seen = new Set();
-  let dup = 0;
+  let dup = 0; const updated = [];
   entries.forEach((e, i) => {
     const url = cleanUrl(e.url), k = normUrl(url);
-    if (byKey.has(k) || seen.has(k)){ dup++; return; }
+    const ex = byKey.get(k);
+    if (ex){
+      let ch = false;
+      const t = cleanTitle(e.title || "", url);
+      if (t && !/^https?:\/\//.test(t) && (!ex.title || ex.title === ex.url)){ ex.title = t; applyParsed(ex); ch = true; }
+      if (e.cover && !ex.cover){ ex.cover = e.cover; ch = true; }
+      if (ch && !updated.includes(ex)) updated.push(ex); else dup++;
+      return;
+    }
+    if (seen.has(k)){ dup++; return; }
     seen.add(k);
-    const it = fill({id: uid(), url, title: e.title || "", cover: e.cover || "", author: e.author || "",
+    const it = fill({id: uid(), url, title: cleanTitle(e.title || "", url), cover: e.cover || "", author: e.author || "",
       tags: [...tags], status: "unread", star: false, added: now + (entries.length - i)});
     applyParsed(it);
     fresh.push(it);
   });
   if (fresh.length){ await dbPut(fresh); items.push(...fresh); fresh.forEach(it => byKey.set(normUrl(it.url), it)); }
-  return {added: fresh.length, dup, fresh};
+  if (updated.length) await dbPut(updated);
+  return {added: fresh.length, dup, fresh, updated: updated.length};
 }
 
 /* ===================== 絞り込み・並べ替え ===================== */
@@ -969,7 +1006,7 @@ dlgAdd.addEventListener("close", async () => {
   const entries = parseText($("#addText").value);
   if (!entries.length){ toast("URLが見つかりませんでした"); return; }
   const r = await addEntries(entries, splitTags($("#addTags").value));
-  toast(`${r.added}件追加` + (r.dup ? `（重複${r.dup}件スキップ）` : ""));
+  toast(`${r.added}件追加` + (r.updated ? `・${r.updated}件にタイトルなどを反映` : "") + (r.dup ? `（重複${r.dup}件スキップ）` : ""), 3500);
   render();
   if (helper && $("#addFetch").checked && r.fresh.length) fetchMeta(r.fresh, false);
 });
@@ -1271,6 +1308,7 @@ function setupFromPage(){
   const ok = /^https?:$/.test(location.protocol);
   $("#fromPageOn").hidden = !ok; $("#fromPageOff").hidden = ok;
   if (ok) $("#bml").href = "javascript:" + encodeURIComponent(pageCode("bml"));
+  $("#titleSc").hidden = !ok;
 }
 async function copyText(t, label){
   try{ await navigator.clipboard.writeText(t); toast(label + "をコピーしました"); }
@@ -1279,6 +1317,33 @@ async function copyText(t, label){
 $("#copyBml").onclick = () => copyText("javascript:" + encodeURIComponent(pageCode("bml")), "ブックマークレット");
 $("#copySc").onclick = () => copyText(pageCode("sc"), "JS");
 $("#bml").onclick = e => { e.preventDefault(); toast("パソコンでは、このボタンをブックマークバーにドラッグして登録します", 3500); };
+
+/* ===================== ショートカットでタイトル取得 ===================== */
+const needsTitle = it => !it.title && classify(it) !== "web" && classify(it) !== "site";
+function updateScRemain(){ const n = items.filter(needsTitle).length; $("#scRemain").textContent = `タイトルがないもの：あと ${n} 件`; }
+$("#btnMenu").addEventListener("click", updateScRemain);
+$("#copyPasteUrl").onclick = () => copyText(location.origin + location.pathname + "?paste=1", "アドレス");
+$("#runTitleSc").onclick = async () => {
+  const list = items.filter(needsTitle).sort((a, b) => b.added - a.added).slice(0, +$("#scBatch").value);
+  if (!list.length){ toast("タイトルがないものはありません"); return; }
+  try{ await navigator.clipboard.writeText(list.map(i => i.url).join("\n")); }
+  catch{ prompt("コピーできませんでした。全選択してコピーしてから、ショートカットを手動で実行してください", list.map(i => i.url).join("\n")); return; }
+  toast(`${list.length}件のURLをコピーしました。ショートカットを起動します…`, 3000);
+  setTimeout(() => { location.href = "shortcuts://run-shortcut?name=" + encodeURIComponent("タイトル取得"); }, 600);
+};
+/* ショートカットから戻ってきたとき（?paste=1）：貼り付け画面を開く */
+async function handlePasteParam(){
+  if (new URLSearchParams(location.search).get("paste") !== "1") return;
+  history.replaceState(null, "", location.pathname);
+  $("#addText").value = ""; $("#addPreview").textContent = "";
+  $("#pasteNote").hidden = false;
+  dlgAdd.showModal();
+}
+$("#pasteFromClip").onclick = async () => {
+  try{ $("#addText").value = await navigator.clipboard.readText(); $("#addText").dispatchEvent(new Event("input")); }
+  catch{ toast("読み込めませんでした。入力欄を長押しして「ペースト」してください", 3500); }
+};
+dlgAdd.addEventListener("close", () => { $("#pasteNote").hidden = true; });
 
 /* ?add=URL&title=&img=&author=(&back=1) で追加 */
 async function handleAddParam(){
@@ -1334,6 +1399,7 @@ window.addEventListener("pageshow", e => { if (e.persisted && db) document.dispa
     try{ const r = await fetch("/api/ping"); setHelper(r.ok); }catch{ setHelper(false); }
   }
   await handleAddParam();
+  await handlePasteParam();
 })();
 </script>
 </body>
