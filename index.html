@@ -142,6 +142,17 @@
     background:var(--text);color:var(--bg);padding:8px 16px;border-radius:999px;font-weight:600;
     opacity:0;transition:opacity .2s;pointer-events:none;z-index:100;max-width:90vw}
   .toast.show{opacity:1}
+  #syncProg{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(10px + env(safe-area-inset-bottom));z-index:60;pointer-events:none;
+    width:min(92vw,420px);background:rgba(34,36,42,.97);border:1px solid var(--line);border-radius:12px;padding:8px 12px 10px;
+    box-shadow:0 6px 24px rgba(0,0,0,.45);font-size:12px;color:var(--text)}
+  #syncProg .spt{display:flex;gap:8px;margin-bottom:6px}
+  #syncProg .spt b{flex:1;font-weight:600}
+  #syncProg .spt span{color:var(--sub);font-variant-numeric:tabular-nums}
+  #syncProg .spbar{height:6px;border-radius:3px;background:var(--panel2);overflow:hidden;position:relative}
+  #syncProg .spbar i{position:absolute;left:0;top:0;bottom:0;background:var(--accent2);border-radius:3px;transition:width .3s}
+  #syncProg.ind .spbar i{width:35%!important;animation:spind 1.2s ease-in-out infinite}
+  @keyframes spind{0%{left:-35%}100%{left:100%}}
+  #syncProg .sph{color:var(--sub);margin-top:5px;font-size:11px}
 
   /* index (作者/サークル/原作/サイト) */
   #dlgIndex{width:min(760px,96vw)}
@@ -475,6 +486,7 @@
 </dialog>
 
 <div class="toast" id="toast"></div>
+<div id="syncProg" hidden><div class="spt"><b id="spLabel"></b><span id="spNum"></span></div><div class="spbar"><i id="spFill"></i></div><div class="sph" id="spHint"></div></div>
 
 <script>
 "use strict";
@@ -1640,6 +1652,50 @@ function updateSyncUI(){
   if (syncCfg){ $("#syRepo").value = syncCfg.repo; $("#syToken").value = syncCfg.token; $("#syPass").value = syncCfg.pass || ""; }
   $("#stats") && render();
 }
+/* 同期の進み具合（画面上部のバー） */
+function setProg(label, done, total, hint){ syncState.prog = label ? {label, done, total, hint} : null; drawProg(); }
+function drawProg(){
+  const el = $("#syncProg"), p = syncState.prog;
+  el.hidden = !p; if (!p) return;
+  const has = p.total > 0;
+  el.classList.toggle("ind", !has);
+  $("#spLabel").textContent = p.label;
+  $("#spNum").textContent = has ? `${p.done} / ${p.total}（${Math.floor(p.done / p.total * 100)}%）` : "";
+  $("#spFill").style.width = has ? (p.done / p.total * 100) + "%" : "";
+  $("#spHint").textContent = p.hint || (has && p.total > 20 ? "このまま開いておいてください（途中で閉じても、次回は続きから）" : "");
+  const st = $("#syncStatus"); if (st && syncState.busy) st.textContent = "同期中：" + p.label + (has ? ` ${p.done} / ${p.total}` : "");
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function retryErr(msg){ const e = new Error(msg); e.retry = true; return e; }
+/* GitHubへの通信。止まったままにならないよう時間を区切り、回数制限のときは待ってやり直す */
+async function ghFetch(url, opts = {}, ms = 60000){
+  for (let attempt = 0; ; attempt++){
+    const ac = new AbortController(), timer = setTimeout(() => ac.abort(), ms);
+    let r;
+    try{ r = await fetch(url, {...opts, cache: "no-store", signal: ac.signal}); }
+    catch(e){
+      clearTimeout(timer);
+      if (attempt < 2){ await sleep(3000 * (attempt + 1)); continue; }
+      throw retryErr(e.name === "AbortError" ? "通信がとぎれました（時間切れ）。少ししたら自動でやり直します" : "ネットにつながっていないようです。少ししたら自動でやり直します");
+    }
+    clearTimeout(timer);
+    if (r.status === 403 || r.status === 429){
+      const txt = await r.clone().text().catch(() => "");
+      const ra = +r.headers.get("retry-after"), reset = +r.headers.get("x-ratelimit-reset");
+      if (r.status === 429 || ra || r.headers.get("x-ratelimit-remaining") === "0" || /rate limit/i.test(txt)){
+        const wait = ra ? ra * 1000 : reset ? reset * 1000 - Date.now() : 60000;
+        if (attempt < 3 && wait <= 120000){
+          const keep = syncState.prog;
+          for (let left = Math.max(5000, wait); left > 0; left -= 1000){ setProg("GitHubの回数制限のため待っています…", 0, 0, `あと${Math.ceil(left / 1000)}秒で再開します`); await sleep(1000); }
+          syncState.prog = keep; drawProg(); continue;
+        }
+        throw retryErr("GitHubの回数制限に達しました。しばらくしてから自動でやり直します");
+      }
+    }
+    if (r.status >= 500 && attempt < 2){ await sleep(3000 * (attempt + 1)); continue; }
+    return r;
+  }
+}
 function scheduleSync(delay = 2500){
   if (!syncCfg) return;
   clearTimeout(syncState.timer);
@@ -1707,7 +1763,8 @@ async function pool(list, n, fn){ let i = 0; await Promise.all(Array.from({lengt
 /* 他の端末が更新した区分けを取ってくる */
 async function pullThumbs(remoteMan, ts, byId){
   const need = Object.keys(remoteMan).filter(k => remoteMan[k] !== ts.known[k] && !(ts.pending[k] >= remoteMan[k]));
-  let n = 0;
+  let n = 0, done = 0;
+  if (need.length) setProg("表紙を受信中", 0, need.length);
   await pool(need, 4, async k => {
     const f = await getFile(`${THUMB_DIR}/${k}.json`);
     if (f){
@@ -1724,16 +1781,53 @@ async function pullThumbs(remoteMan, ts, byId){
       if (marks.length) await dbPut(marks, false);
     }
     ts.known[k] = remoteMan[k];
+    setProg("表紙を受信中", ++done, need.length);
   });
   return n;
 }
-/* この端末で変わった区分けを送る（向こうの分とまとめてから） */
+/* この端末で変わった区分けを送る（向こうの分とまとめてから）。
+   1ファイルずつ書き込むとGitHubの回数制限にかかるので、数MBずつまとめて1回の書き込み（コミット）にする */
 async function pushThumbs(ts, byId, salt){
-  for (const k of [...ts.dirty]){
-    for (let attempt = 0; ; attempt++){
-      const path = `${THUMB_DIR}/${k}.json`;
-      const f = await getFile(path);
-      const remoteT = f ? ((await unpackData(f.text)).data.t || {}) : {};
+  if (!ts.dirty.length) return true;
+  const total = ts.dirty.length;
+  for (let round = 0; round < 4; round++){
+    setProg("表紙の送信を準備中", total - ts.dirty.length, total);
+    const repo = await gapiJSON("GET", "");
+    const branch = encodeURIComponent(repo.default_branch || "main");
+    const ref = await gapi("GET", `git/ref/heads/${branch}`);
+    if (ref.status === 404 || ref.status === 409) return false;   // まだ空のリポジトリ：本体を書いたあとに送る
+    if (!ref.ok) throw new Error(ghError(ref));
+    let head = (await ref.json()).object.sha;
+    let baseTree = (await gapiJSON("GET", `git/commits/${head}`)).tree.sha;
+    const remoteBlob = {};
+    for (const e of (await gapiJSON("GET", `git/trees/${baseTree}?recursive=1`)).tree || []){
+      const m = e.type === "blob" && e.path.match(/^yomitai-thumbs\/([0-9a-f]{2})\.json$/); if (m) remoteBlob[m[1]] = e.sha;
+    }
+    let group = [], size = 0;
+    const flush = async () => {
+      if (!group.length) return true;
+      const mb = (size / 1e6).toFixed(1);
+      setProg("表紙を送信中", total - ts.dirty.length + group.length, total, `${mb}MB を送っています…`);
+      const tree = await gapiJSON("POST", "git/trees", {base_tree: baseTree, tree: group.map(g => ({path: `${THUMB_DIR}/${g.k}.json`, mode: "100644", type: "blob", content: g.content}))});
+      const commit = await gapiJSON("POST", "git/commits", {message: `thumbs (${group.length})`, tree: tree.sha, parents: [head]});
+      const u = await gapi("PATCH", `git/refs/heads/${branch}`, {sha: commit.sha, force: false});
+      if (u.status === 422 || u.status === 409) return false;   // 他の端末が同時に書き込んだ → 読み直してやり直す
+      if (!u.ok) throw new Error(ghError(u));
+      head = commit.sha; baseTree = tree.sha;
+      const ver = Date.now(), ks = new Set(group.map(g => g.k));
+      for (const k of ks){ ts.pending[k] = ver; ts.known[k] = ver; }
+      ts.dirty = ts.dirty.filter(x => !ks.has(x)); setTS(ts);
+      group = []; size = 0;
+      setProg("表紙を送信中", total - ts.dirty.length, total);
+      return true;
+    };
+    let ok = true;
+    for (const k of [...ts.dirty]){
+      let remoteT = {};
+      if (remoteBlob[k]){
+        const b = await gapiJSON("GET", `git/blobs/${remoteBlob[k]}`);
+        remoteT = (await unpackData(new TextDecoder().decode(b64dec(b.content)))).data.t || {};
+      }
       const out = {};
       for (const [id, v] of Object.entries(remoteT)) if (byId.get(id)?.thumb === "1") out[id] = v;
       const newer = [];
@@ -1744,29 +1838,35 @@ async function pushThumbs(ts, byId, salt){
       }
       if (newer.length) await thumbPutRaw(newer);
       const content = await packData({t: out}, salt);
-      const r = await gh("PUT", {message: "thumbs " + k, content: b64enc(new TextEncoder().encode(content)), ...(f ? {sha: f.sha} : {})}, null, path);
-      if ((r.status === 409 || r.status === 422) && attempt < 3) continue;
-      if (!r.ok) throw new Error(ghError(r));
-      const ver = Date.now();
-      ts.pending[k] = ver; ts.known[k] = ver;
-      ts.dirty = ts.dirty.filter(x => x !== k); setTS(ts);
-      break;
+      group.push({k, content}); size += content.length;
+      setProg("表紙の送信を準備中", total - ts.dirty.length + group.length, total, size > 1e6 ? `${(size / 1e6).toFixed(1)}MB たまったら送ります` : "");
+      if (size > 4e6 && !(ok = await flush())) break;
     }
+    if (ok && await flush()) return true;
   }
+  throw retryErr("ほかの端末と同時に書き込みが続きました。少ししたら自動でやり直します");
 }
 /* --- GitHub API --- */
 async function gh(method, body, accept, path = SYNC_PATH){
-  const r = await fetch(`https://api.github.com/repos/${syncCfg.repo}/contents/${path}`, {
-    method, cache: "no-store",
+  return gapi(method, `contents/${path}`, body, accept);
+}
+async function gapi(method, path, body, accept, ms){
+  return ghFetch(`https://api.github.com/repos/${syncCfg.repo}${path ? "/" + path : ""}`, {
+    method,
     headers: {"Authorization": "Bearer " + syncCfg.token, "Accept": accept || "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
       ...(body ? {"Content-Type": "application/json"} : {})},
     body: body ? JSON.stringify(body) : undefined,
-  });
-  return r;
+  }, ms || (body && JSON.stringify(body).length > 1e6 ? 300000 : 60000));
+}
+async function gapiJSON(method, path, body){
+  const r = await gapi(method, path, body);
+  if (!r.ok) throw new Error(ghError(r));
+  return r.json();
 }
 function ghError(r){
   if (r.status === 401) return "トークンが正しくないか、期限切れです";
   if (r.status === 403) return "トークンに書き込み権限がありません（Contents を Read and write に）";
+  if (r.status === 422 || r.status === 409) return "ほかの端末と同時に書き込みました。少ししたら自動でやり直します";
   if (r.status === 404) return "リポジトリが見つかりません（名前と、トークンの対象リポジトリを確認）";
   return "GitHubとの通信に失敗しました（" + r.status + "）";
 }
@@ -1774,7 +1874,7 @@ async function pullRemote(){
   const r = await gh("GET");
   if (r.status === 404){
     // ファイルがないのか、リポジトリが見つからないのかを確かめる
-    const rr = await fetch(`https://api.github.com/repos/${syncCfg.repo}`, {cache: "no-store", headers: {"Authorization": "Bearer " + syncCfg.token}});
+    const rr = await gapi("GET", "");
     if (!rr.ok) throw new Error(ghError(rr));
     return {sha: null, data: null, salt: null};
   }
@@ -1820,8 +1920,10 @@ async function runSync(){
   if (syncState.busy){ syncState.again = true; return; }
   if (document.querySelector("dialog[open]:not(#dlgMenu)")){ scheduleSync(4000); return; }   // 編集中は待つ
   syncState.busy = true; syncState.err = ""; updateSyncUI();
+  let retryLater = false;
   try{
     for (let attempt = 0; attempt < 3; attempt++){
+      setProg("同期データを確認中…");
       const remote = await pullRemote();
       const salt = remote.salt || (syncCfg.pass ? b64enc(crypto.getRandomValues(new Uint8Array(16))) : null);
       const localItems = (await dbAll()).map(fill);
@@ -1840,7 +1942,8 @@ async function runSync(){
       const byId = new Map(merged.items.map(i => [i.id, i]));
       const remoteMan = (remote.data && remote.data.thumbs) || {};
       const gotThumbs = await pullThumbs(remoteMan, ts, byId);
-      await pushThumbs(ts, byId, salt);
+      const pushed = await pushThumbs(ts, byId, salt);
+      setProg("仕上げ中…");
       merged.thumbs = {...remoteMan};
       for (const [k, v] of Object.entries(ts.pending)) if (!(merged.thumbs[k] >= v)) merged.thumbs[k] = v;
       for (const it of merged.items) if (typeof it.thumb === "string" && it.thumb.startsWith("data:")) it.thumb = "1";   // 念のため（画像そのものは本体に入れない）
@@ -1855,14 +1958,16 @@ async function runSync(){
         if (!r.ok) throw new Error(ghError(r));
       }
       ts.pending = {}; setTS(ts);
+      if (!pushed && ts.dirty.length) syncState.again = true;   // 空のリポジトリだった → 本体ができたので表紙を送る
       if (gotThumbs && !changed.length && !removed.length) render();
       syncState.last = Date.now(); localStorage.setItem("yomitai_sync_last", syncState.last);
       applied = changed.length + removed.length;
       if (applied) toast(`☁︎ 同期しました（反映 ${applied}件）`);
       break;
     }
-  }catch(e){ syncState.err = e.message || String(e); }
-  syncState.busy = false; updateSyncUI();
+  }catch(e){ syncState.err = e.message || String(e); retryLater = !!e.retry; }
+  syncState.busy = false; setProg(null); updateSyncUI();
+  if (retryLater && !syncState.again) scheduleSync(60000);
   if (syncState.again){ syncState.again = false; scheduleSync(500); }
   return applied;
 }
