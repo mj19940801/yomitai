@@ -412,6 +412,7 @@
     <h3>全部のページを自動で読み取る（パソコン）</h3>
     <div id="helperOn" hidden>
       <p class="hint">✅ 補助プログラムに接続しています。<b>このページでも同期を設定しておくと</b>、取得した表紙・タイトルは自動でiPhoneに届きます。</p>
+      <p class="hint" id="helperOld" hidden style="color:var(--accent)">⚠️ <b>補助プログラムが古いままです。</b>最新版をダウンロードして、フォルダの中身を全部入れ替えてから <code>start.bat</code> で起動し直してください。<br><a href="https://github.com/mj19940801/yomitai/archive/refs/heads/main.zip" target="_blank" rel="noopener">最新版（zip）</a></p>
       <p class="hint" id="browserStatus"></p>
       <div class="row" id="browserBtns" hidden>
         <button type="button" id="btnLogin">① 年齢確認・ログイン用のEdgeを開く</button>
@@ -423,6 +424,10 @@
         <button type="button" id="btnFixThumbs">iPhoneで表紙が出ないものを直す</button>
         <button type="button" id="btnFetchRetry">取得に失敗したものを再試行</button>
       </div>
+      <details style="margin-top:8px"><summary class="hint" style="cursor:pointer"><b>うまく取れないときの取得テスト</b></summary>
+        <div class="row" style="margin-top:6px"><input type="text" id="diagUrl" placeholder="作品ページのURL" autocomplete="off" style="flex:1;min-width:200px"><button type="button" id="btnDiag">テスト</button></div>
+        <pre id="diagOut" class="hint" style="white-space:pre-wrap;word-break:break-all;max-height:260px;overflow:auto;background:#0004;padding:8px;border-radius:8px" hidden></pre>
+      </details>
     </div>
     <div id="helperOff">
       <p class="hint">iPhone単体では、ブラウザの制限で登録済みのURLの表紙をまとめて取ることはできません。<br>
@@ -645,12 +650,14 @@ function cleanQuery(q){
 }
 function safeHref(u){ return /^https?:\/\//i.test(u) ? u : "#"; }
 /* 表紙の表示元：iPhoneから直接表示できないサイトの表紙は、PCで取り込んだ画像（thumb）を使う */
-const META_VER = 2;   // 取得のしくみを直したら上げる → 以前失敗したものも「全部取得」で取り直す
+const META_VER = 3;
+const HELPER_VERSION = 3;   // yomitai_server.py の VERSION と合わせる   // 取得のしくみを直したら上げる → 以前失敗したものも「全部取得」で取り直す
 function badCover(it){
   const c = it.cover || "";
   if (!c) return false;
   if (/down-arrow|loading|spinner|spacer|blank\.(gif|png)|\/logo[\w-]*\.|favicon|apple-touch-icon/i.test(c)) return true;
-  return /^https?:\/\/([\w-]+\.)?hitomi\.la\//i.test(it.url) && !/gold-usergeneratedcontent\.net\/[a-z]*tn\//i.test(c) && !it.thumb;
+  // hitomi の表紙はサイトの外からは表示できないので、取り込んだ画像（thumb）がなければ「表紙なし」扱い
+  return /^https?:\/\/([\w-]+\.)?hitomi\.la\//i.test(it.url) && !it.thumb;
 }
 const hasCover = it => !!it.cover && !badCover(it);
 function coverSrc(it){ return /^data:image\/(webp|png|jpeg|gif|avif);base64,[A-Za-z0-9+\/=]+$/.test(it.thumb || "") ? it.thumb : safeHref(it.cover); }
@@ -1062,11 +1069,15 @@ dlgAdd.addEventListener("close", async () => {
 });
 
 /* 編集 */
-const dlgEdit = $("#dlgEdit"); let editing = null;
-function showPreview(){ const u = $("#edCover").value.trim(); const im = $("#edPreview"); im.style.visibility = u ? "visible" : "hidden"; if (u) im.src = safeHref(u); }
+const dlgEdit = $("#dlgEdit"); let editing = null, editThumb = null;
+function showPreview(){
+  const u = $("#edCover").value.trim(); const im = $("#edPreview"); im.style.visibility = u ? "visible" : "hidden";
+  const t = editThumb && editThumb.cover === u ? editThumb.thumb : (editing && editing.cover === u ? editing.thumb : "");
+  if (u) im.src = t ? coverSrc({thumb: t, cover: u}) : safeHref(u);
+}
 $("#edCover").addEventListener("input", showPreview);
 function openEdit(it){
-  editing = it;
+  editing = it; editThumb = null;
   $("#edTitle").value = it.title; $("#edUrl").value = it.url; $("#edTags").value = it.tags.join(" ");
   $("#edAuthor").value = it.author; $("#edCircle").value = it.circle; $("#edParody").value = it.parody;
   $("#edCover").value = it.cover; $("#edMemo").value = it.memo; $("#edStatus").value = it.status;
@@ -1085,7 +1096,7 @@ $("#edFetch").onclick = async () => {
   toast("取得中…");
   const m = await getMeta($("#edUrl").value.trim());
   if (!m){ toast("取得できませんでした"); return; }
-  if (m.image) $("#edCover").value = m.image;
+  if (m.image){ $("#edCover").value = m.image; editThumb = {cover: m.image, thumb: m.thumb || ""}; }
   if (m.title) $("#edTitle").value = cleanTitle(m.title, $("#edUrl").value);
   const p = parseTitle($("#edTitle").value);
   const a = m.author || p.author; if (a) $("#edAuthor").value = a;
@@ -1099,6 +1110,7 @@ dlgEdit.addEventListener("close", async () => {
   if (normUrl(newUrl) !== normUrl(it.url) && byKey.has(normUrl(newUrl))){ toast("そのURLはすでに登録されています"); return; }
   Object.assign(it, {title: $("#edTitle").value.trim(), url: newUrl, tags: splitTags($("#edTags").value),
     author: $("#edAuthor").value.trim(), circle: $("#edCircle").value.trim(), parody: $("#edParody").value.trim(),
+    ...(($("#edCover").value.trim() !== it.cover) ? {thumb: editThumb && editThumb.cover === $("#edCover").value.trim() ? editThumb.thumb : ""} : {}),
     cover: $("#edCover").value.trim(), memo: $("#edMemo").value, status: $("#edStatus").value, kind: $("#edKind").value});
   await dbPut([it]); index(); render();
 });
@@ -1213,6 +1225,12 @@ async function browserCall(path, okMsg){
 $("#btnLogin").onclick = () => browserCall("/api/browser/login", "Edgeのウィンドウが開きます。サイトを開いて年齢確認を通したら②を押してください");
 $("#btnLoginDone").onclick = () => browserCall("/api/browser/done", "閉じました。確認を通した状態で取得できます");
 /* hitomi などは、そのサイトから開いたときしか表紙画像を見せてくれない → PCで画像を取り込んでおく */
+$("#btnDiag").onclick = async () => {
+  const u = $("#diagUrl").value.trim(); if (!u) return;
+  const out = $("#diagOut"); out.hidden = false; out.textContent = "テスト中…（30秒ほどかかることがあります）";
+  try{ const r = await fetch(`/api/diag?url=${encodeURIComponent(u)}`); out.textContent = r.ok ? JSON.stringify(await r.json(), null, 2) : `エラー ${r.status}（補助プログラムが古い可能性があります）`; }
+  catch(e){ out.textContent = "失敗: " + e.message; }
+};
 $("#btnFixThumbs").onclick = async () => {
   $("#dlgMenu").close();
   if (fetching){ toast("取得中です。終わってから実行してください"); return; }
@@ -1691,6 +1709,9 @@ window.addEventListener("pageshow", e => { if (e.persisted && db) document.dispa
     try{
       const r = await fetch("/api/ping"); const j = r.ok ? await r.json() : {};
       setHelper(r.ok);
+      const old = r.ok && (j.version || 0) < HELPER_VERSION;
+      $("#helperOld").hidden = !old;
+      if (old) toast("⚠️ 補助プログラムが古いままです（⋯メニュー参照）", 6000);
       $("#browserBtns").hidden = !j.browser;
       $("#browserStatus").innerHTML = j.browser
         ? "🌐 ブラウザ自動操作：<b>有効</b>（Edgeで実際にページを開いて読み取ります）。年齢確認があるサイトは、先に①で一度確認を通してください。"

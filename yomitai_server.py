@@ -25,6 +25,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, urljoin, unquote, quote
 URL_SAFE = ":/?#[]@!$&'()*+,;=%~"
 
+VERSION = 3   # index.html の HELPER_VERSION と合わせる
 PORT = int(os.environ.get("YOMITAI_PORT", "8765"))
 HERE = os.path.dirname(os.path.abspath(__file__))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -287,7 +288,7 @@ SESSION_FILE = os.path.join(PROFILE_DIR, "yomitai-session-cookies.json")  # ブ�
 
 # ブックマークレットと同じ読み取り処理（index.html の PEOPLE_JS と同じもの）
 PEOPLE_JS = r"""function(){var T=[],SK=/^(SCRIPT|STYLE|NOSCRIPT|NAV|HEADER|FOOTER|ASIDE|SELECT|TEMPLATE)$/,EB=/^(TR|DL|TABLE|UL|OL|DD|DIV|P)$/,L={author:/^(?:作者|作家|著者|漫画家|作者名|アーティスト|artists?|authors?)\s*(?:[:：]\s*(.{1,40}))?$/i,circle:/^(?:サークル|サークル名|circles?|groups?)\s*(?:[:：]\s*(.{1,40}))?$/i,parody:/^(?:原作|パロディ|シリーズ|parod(?:y|ies)|series)\s*(?:[:：]\s*(.{1,40}))?$/i},H={author:/\/(artists?|authors?|writers?|mangaka|cartoonists?)\/|[?&](artist|author)=|artist:/i,circle:/\/(groups?|circles?)\/|[?&](group|circle)=|group:/i,parody:/\/(parod(y|ies)|series)\/|parody:/i},K=['author','circle','parody'],R={};var cl=function(s){s=s.replace(/\s+/g,' ').trim().replace(/\s+[\(（]?\d[\d,.]*[kK]?[\)）]?$|[\(（]\d[\d,.]*[kK]?[\)）]$/,'').trim();return s.length<=50&&!/^(もっと見る|もっと|一覧|すべて|すべて見る|全て見る|more|view all|see all|»|›|>)$/i.test(s)&&!/^(artists?|groups?|circles?|parod(y|ies)|series|tags?|characters?)\s*:/i.test(s)?s:''};var lab=function(s){return K.some(function(k){return L[k].test(s)})};(function w(n){for(var c=n.firstChild;c;c=c.nextSibling){if(c.nodeType==3){var s=c.textContent.trim();if(s)T.push([/^H[1-6]$/.test(n.tagName)?'h':'t',s])}else if(c.nodeType==1&&!SK.test(c.tagName)){if(c.tagName=='A'){var nm=c.querySelector('.name');T.push(['a',c.getAttribute('href')||'',(nm||c).textContent])}else{w(c);if(EB.test(c.tagName))T.push(['e',c.tagName.toLowerCase()])}}}})(document.body);K.forEach(function(k){var g=[];for(var i=0;i<T.length&&!g.length;i++){var t=T[i];if(t[0]!='t')continue;var m=t[1].match(L[k]);if(!m)continue;if(m[1]){if(cl(m[1]))g.push(cl(m[1]));continue}for(var j=i+1;j<T.length&&j<i+80;j++){var u=T[j];if(u[0]=='a'){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n);if(g.length>=6)break}else if(u[0]=='h')break;else if(u[0]=='t'){if(lab(u[1])||u[1].length>25)break}else if(/^(tr|dl|table)$/.test(u[1])||(g.length&&/^(ul|ol|dd|div|p)$/.test(u[1])))break}}if(!g.length){T.forEach(function(u){if(u[0]!='a')return;var h=u[1];try{h=decodeURIComponent(h)}catch(e){}if(H[k].test(h)){var n=cl(u[2]);if(n&&g.indexOf(n)<0)g.push(n)}});if(g.length>4)g=[]}R[k]=g.slice(0,4).join('、')});return R}"""
-EXTRACT_JS = r"""() => {
+EXTRACT_JS = r"""async () => {
   const m = s => { const e = document.querySelector(s); return e ? (e.getAttribute('content') || '') : ''; };
   let a = m('meta[name="author"]');
   try { document.querySelectorAll('script[type="application/ld+json"]').forEach(s => {
@@ -302,7 +303,17 @@ EXTRACT_JS = r"""() => {
   let R = {}; try { R = (PEOPLE)(); } catch (e) {}
   const tail = document.title.split(/\s[-|｜–—]\s/).pop();
   const siteish = v => v && ((tail !== document.title && tail.includes(v)) || v === m('meta[property="og:site_name"]'));
-  return { title: (gj && gj.textContent.trim()) || m('meta[property="og:title"]') || document.title || '', image: i || '',
+  // そのページの中からなら表紙画像を読めるサイト（hitomiなど）のために、ここで画像を取り込んでおく
+  let thumb = '';
+  if (i) {
+    i = i.replace(/^(https?:)?\/\/[a-z]?tn\.gold-usergeneratedcontent\.net\/(?:avif|webp)[a-z]*tn\/(\w\/\w\w\/[0-9a-f]{64})\.(?:avif|webp).*$/i, 'https://tn.gold-usergeneratedcontent.net/webpsmalltn/$2.webp');
+    try {
+      const r = await fetch(i);
+      if (r.ok) { const b = await r.blob();
+        if (b.size <= 45000 && /^image\//.test(b.type)) thumb = await new Promise(res => { const f = new FileReader(); f.onload = () => res(f.result); f.onerror = () => res(''); f.readAsDataURL(b); }); }
+    } catch (e) {}
+  }
+  return { title: (gj && gj.textContent.trim()) || m('meta[property="og:title"]') || document.title || '', image: i || '', thumb,
            author: R.author || (siteish(a) ? '' : a) || '', circle: R.circle || '', parody: R.parody || '' };
 }""".replace("(PEOPLE)", "(" + PEOPLE_JS + ")")
 
@@ -460,10 +471,49 @@ def make_thumb(img, page):
 
 def get_meta_best(url):
     m = get_meta_best_inner(url)
+    if m.get("parody", "").lower() == "original":
+        m["parody"] = "オリジナル"
     if m.get("image"):
         m["image"] = hitomi_small(m["image"])
-        m["thumb"] = make_thumb(m["image"], url)
+        m["thumb"] = m.get("thumb") or make_thumb(m["image"], url)
+    # hitomi で画像を直接取れなかった（このパソコンからの通信が断られた等）→ Edge で開いてページの中から取る
+    if HITOMI_PAGE.match(url) and not m.get("thumb") and BROWSER:
+        try:
+            b = BROWSER.meta(url)
+            if b.get("thumb"):
+                m["thumb"] = b["thumb"]
+                m["image"] = b.get("image") or m.get("image", "")
+            for k in ("title", "author", "circle", "parody"):
+                if b.get(k) and not m.get(k):
+                    m[k] = b[k]
+        except Exception:
+            pass
     return m
+
+def diagnose(url):
+    """取得テスト：どの段階で失敗しているかを返す"""
+    out = {"helperVersion": VERSION, "browserAutomation": bool(BROWSER)}
+    if HITOMI_PAGE.match(url):
+        try:
+            h = get_hitomi(url)
+            out["hitomiData"] = "OK: " + h["title"]
+            out["hitomiImage"] = h["image"]
+            t = make_thumb(h["image"], url)
+            out["hitomiThumb"] = f"OK ({len(t)} 文字)" if t else "取れませんでした"
+        except Exception as e:
+            out["hitomiData"] = "失敗: " + repr(e)[:300]
+    if BROWSER:
+        try:
+            b = BROWSER.meta(url)
+            out["browser"] = {"title": b.get("title"), "image": b.get("image"), "thumb": f"{len(b.get('thumb') or '')} 文字"}
+        except Exception as e:
+            out["browser"] = "失敗: " + repr(e)[:300]
+    try:
+        m = get_meta_best(url)
+        out["result"] = {"title": m.get("title"), "image": m.get("image"), "thumb": f"{len(m.get('thumb') or '')} 文字", "author": m.get("author")}
+    except Exception as e:
+        out["result"] = "失敗: " + repr(e)[:300]
+    return out
 
 def get_meta_best_inner(url):
     """まず普通に取得し、表紙・タイトルが取れない／年齢確認ページだったときはブラウザで開いて読む"""
@@ -485,6 +535,7 @@ def get_meta_best_inner(url):
                 m = m or {"title": "", "image": "", "author": "", "site": ""}
                 if b.get("image") and b["image"].startswith("http"):
                     m["image"] = b["image"]
+                    m["thumb"] = b.get("thumb") or ""
                 # 実際に表示されたタイトル（Safariのタブと同じもの）を優先。ただし年齢確認画面のタイトルは使わない
                 if b.get("title") and not (GATE.search(b["title"]) and m.get("title") and not GATE.search(m["title"])):
                     m["title"] = b["title"].strip()
@@ -523,7 +574,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b)
         elif u.path == "/api/ping":
-            self.send_json(200, {"ok": True, "browser": HAS_PW, "browserError": BROWSER.error if BROWSER else ""})
+            self.send_json(200, {"ok": True, "version": VERSION, "browser": HAS_PW, "browserError": BROWSER.error if BROWSER else ""})
         elif u.path in ("/api/browser/login", "/api/browser/done"):
             if not BROWSER:
                 self.send_json(400, {"error": "setup.bat を実行してください"}); return
@@ -540,6 +591,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(502, {"error": f"HTTP {e.code}"})
             except Exception as e:
                 self.send_json(502, {"error": str(e)[:200]})
+        elif u.path == "/api/diag":
+            self.send_json(200, diagnose((q.get("url") or [""])[0]))
         elif u.path == "/api/thumb":
             self.send_json(200, {"thumb": make_thumb((q.get("url") or [""])[0], (q.get("ref") or [""])[0] or None)})
         elif u.path == "/api/img":
