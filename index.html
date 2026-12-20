@@ -170,6 +170,8 @@
   }
   .banner{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:rgba(242,196,90,.12);border:1px solid var(--warn);
     border-radius:var(--radius);padding:8px 12px;margin-bottom:10px;font-size:13px}
+  .chainbar{position:fixed;left:0;right:0;bottom:0;z-index:150;background:#2b2140;border-top:1px solid var(--accent2);padding:10px 14px calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .chainbar .t{flex:1;min-width:160px;font-size:14px}
   .added{position:fixed;inset:0;z-index:200;background:var(--bg);display:grid;place-items:center;text-align:center;padding:24px}
   .added .big{font-size:44px}
   .added p{color:var(--sub)}
@@ -431,8 +433,10 @@
     </div>
     <div id="helperOff">
       <p class="hint">iPhone単体では、ブラウザの制限で登録済みのURLの表紙をまとめて取ることはできません。<br>
-      ・<b>少しずつ：</b>「表紙なし」で絞り込み → 開く → ブックマークレット<br>
+      ・<b>順番に：</b>下のボタンを押すと、表紙がないページを1つずつ開きます。開いたらブックマークレット「あとで読む」をタップ → 取り込んで自動で次のページへ。<br>
       ・<b>まとめて：</b>Windowsで <code>start.bat</code> を起動 → 開いたページ（localhost:8765）で同期を設定 → この欄のボタンで全部取得。結果は同期でiPhoneに届きます。</p>
+      <div class="row"><button type="button" class="primary" id="btnChain">表紙がないページを順番に開く</button></div>
+      <p class="hint" id="chainCount"></p>
     </div>
     </div>
 
@@ -1456,6 +1460,41 @@ $("#pasteFromClip").onclick = async () => {
 dlgAdd.addEventListener("close", () => { $("#pasteNote").hidden = true; });
 
 /* ?add=URL&title=&img=&author=(&back=1) で追加 */
+/* ===================== 順番に開いて取り込む（iPhone） ===================== */
+// 開く → ブックマークレット → 取り込んで次のページへ。どこまで進んだかは、このタブの sessionStorage に持つ
+const CHAIN_KEY = "yomitai_chain";
+const chainTodo = () => items.filter(i => !hasCover(i) && classify(i) === "work" && i.status !== "read");
+function getChain(){ try{ return JSON.parse(sessionStorage.getItem(CHAIN_KEY) || "null"); }catch{ return null; } }
+function setChain(c){ c ? sessionStorage.setItem(CHAIN_KEY, JSON.stringify(c)) : sessionStorage.removeItem(CHAIN_KEY); }
+function chainNext(c){   // 次に開く作品（その間に表紙が入ったものは飛ばす）
+  while (c.i < c.ids.length){ const it = getItem(c.ids[c.i]); if (it && !hasCover(it)) return it; c.i++; }
+  return null;
+}
+function chainGo(c){
+  const it = chainNext(c);
+  if (!it){ setChain(null); return false; }
+  setChain(c); location.href = it.url; return true;
+}
+function updateChainCount(){ const n = chainTodo().length; $("#chainCount").textContent = n ? `表紙がない作品：${n} 件` : "表紙がない作品はありません"; $("#btnChain").disabled = !n; }
+$("#btnChain").onclick = () => {
+  const ids = chainTodo().map(i => i.id);
+  if (!ids.length){ toast("表紙がない作品はありません"); return; }
+  if (!confirm(`表紙がない ${ids.length} 件を順番に開きます。\n各ページで、お気に入りの「あとで読む」（ブックマークレット）をタップしてください。取り込むと自動で次のページを開きます。`)) return;
+  chainGo({ids, i: 0});
+};
+$("#btnMenu").addEventListener("click", updateChainCount);
+/* アプリに戻ってきたとき（ブックマークレットを使わずに戻った等）：続けるかやめるかのバー */
+function showChainBar(){
+  const c = getChain(); if (!c) return;
+  const bar = document.createElement("div"); bar.className = "chainbar";
+  bar.innerHTML = `<span class="t">📚 順番に取り込み中（${Math.min(c.i + 1, c.ids.length)} / ${c.ids.length}）</span>
+    <button class="primary" id="chRetry">このページを開き直す</button><button id="chSkip">飛ばして次へ</button><button id="chStop">やめる</button>`;
+  document.body.appendChild(bar);
+  $("#chRetry").onclick = () => chainGo(c);
+  $("#chSkip").onclick = () => { c.i++; if (!chainGo(c)){ bar.remove(); toast("最後まで終わりました"); } };
+  $("#chStop").onclick = () => { setChain(null); bar.remove(); toast("やめました"); };
+}
+
 async function handleAddParam(){
   const p = new URLSearchParams(location.search);
   if (!p.get("add")) return;
@@ -1478,6 +1517,24 @@ async function handleAddParam(){
   const back = p.get("back") === "1";
   history.replaceState(null, "", location.pathname);
   render();
+  const chain = back && getChain();
+  if (chain){   // 順番に取り込み中 → 戻らずに次のページへ
+    chain.i++;
+    const next = chainNext(chain), done = chain.ids.length;
+    const ov = document.createElement("div"); ov.className = "added";
+    ov.innerHTML = `<div><div class="big">✅</div><h2>${esc(msg)}</h2>
+      <p>${next ? `次のページを開きます…（${chain.i + 1} / ${done}）` : "最後まで終わりました"}</p>
+      <div class="row" style="justify-content:center">${next ? `<button class="primary" id="chNow">すぐ次へ</button><button id="chStop2">やめる</button>` : `<button class="primary" id="chEnd">一覧を見る</button>`}</div></div>`;
+    document.body.appendChild(ov);
+    if (!next){ setChain(null); scheduleSync(300); $("#chEnd").onclick = () => ov.remove(); return; }
+    setChain(chain);
+    let stop = false;
+    const go = () => { if (!stop){ stop = true; chainGo(chain); } };
+    $("#chNow").onclick = go;
+    $("#chStop2").onclick = () => { stop = true; setChain(null); ov.remove(); scheduleSync(300); toast("やめました"); };
+    setTimeout(go, 900);
+    return;
+  }
   const ov = document.createElement("div");
   ov.className = "added";
   ov.innerHTML = `<div><div class="big">${msg === "すでに登録済みです" ? "📚" : "✅"}</div><h2>${esc(msg)}</h2>
@@ -1718,7 +1775,9 @@ window.addEventListener("pageshow", e => { if (e.persisted && db) document.dispa
         : "🌐 ブラウザ自動操作：<b>無効</b>。同じフォルダの <code>setup.bat</code> を一度実行して、補助プログラムを起動し直すと有効になります（hitomi.la や年齢確認のあるサイトに必要）。";
     }catch{ setHelper(false); }
   }
+  const cameWithAdd = !!new URLSearchParams(location.search).get("add");
   await handleAddParam();
+  if (!cameWithAdd) showChainBar();
   await handlePasteParam();
   if (syncCfg) runSync();
 })();
