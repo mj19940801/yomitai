@@ -70,7 +70,7 @@ def http_get(url, referer=None, limit=3_000_000, accept="text/html,application/x
             body = zlib.decompress(body)
         return body, r.headers, r.geturl()
 
-BAD_IMG = re.compile(r"logo|icon|avatar|banner|sprite|\.svg|\.gif", re.I)
+BAD_IMG = re.compile(r"logo|icon|avatar|banner|sprite|arrow|loading|spinner|spacer|blank\.|\.svg|\.gif", re.I)
 
 class MetaParser(HTMLParser):
     def __init__(self):
