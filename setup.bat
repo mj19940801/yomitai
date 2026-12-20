@@ -12,7 +12,7 @@ if not defined PY (
   pause
   exit /b 1
 )
-%PY% -m pip install --upgrade playwright
+%PY% -m pip install --upgrade playwright certifi
 if errorlevel 1 (
   echo.
   echo インストールに失敗しました。ネット接続を確認して、もう一度実行してください。

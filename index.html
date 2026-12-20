@@ -655,7 +655,7 @@ function cleanQuery(q){
 function safeHref(u){ return /^https?:\/\//i.test(u) ? u : "#"; }
 /* 表紙の表示元：iPhoneから直接表示できないサイトの表紙は、PCで取り込んだ画像（thumb）を使う */
 const META_VER = 3;
-const HELPER_VERSION = 3;   // yomitai_server.py の VERSION と合わせる   // 取得のしくみを直したら上げる → 以前失敗したものも「全部取得」で取り直す
+const HELPER_VERSION = 4;   // yomitai_server.py の VERSION と合わせる   // 取得のしくみを直したら上げる → 以前失敗したものも「全部取得」で取り直す
 function badCover(it){
   const c = it.cover || "";
   if (!c) return false;

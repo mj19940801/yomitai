@@ -19,13 +19,22 @@ cookies.json を作ると、そのサイトへのアクセス時にCookieを付�
 （ブラウザの開発者ツール等で、そのサイトの年齢確認後のCookie名を確認してください）
 """
 import asyncio, base64, gzip, html, json, os, re, sys, threading, webbrowser, zlib
-import urllib.request, urllib.error
+import ssl, urllib.request, urllib.error
+# 証明書の確認に使う一覧。Windows の Python は古い一覧のままで「certificate has expired」になることがあるため、
+# setup.bat で入る certifi（最新の一覧）があればそちらを使う。確認そのものは常に行う。
+try:
+    import certifi
+    SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+    SSL_NOTE = "certifi"
+except Exception:
+    SSL_CTX = ssl.create_default_context()
+    SSL_NOTE = "python標準（setup.bat を実行すると最新の一覧になります）"
 from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, urljoin, unquote, quote
 URL_SAFE = ":/?#[]@!$&'()*+,;=%~"
 
-VERSION = 3   # index.html の HELPER_VERSION と合わせる
+VERSION = 4   # index.html の HELPER_VERSION と合わせる
 PORT = int(os.environ.get("YOMITAI_PORT", "8765"))
 HERE = os.path.dirname(os.path.abspath(__file__))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -62,7 +71,7 @@ def http_get(url, referer=None, limit=3_000_000, accept="text/html,application/x
     if c:
         headers["Cookie"] = c
     req = urllib.request.Request(quote(url, safe=URL_SAFE), headers=headers)
-    with urllib.request.urlopen(req, timeout=15) as r:
+    with urllib.request.urlopen(req, timeout=15, context=SSL_CTX) as r:
         body = r.read(limit)
         enc = (r.headers.get("Content-Encoding") or "").lower()
         if enc == "gzip":
@@ -492,7 +501,7 @@ def get_meta_best(url):
 
 def diagnose(url):
     """取得テスト：どの段階で失敗しているかを返す"""
-    out = {"helperVersion": VERSION, "browserAutomation": bool(BROWSER)}
+    out = {"helperVersion": VERSION, "browserAutomation": bool(BROWSER), "certificates": SSL_NOTE}
     if HITOMI_PAGE.match(url):
         try:
             h = get_hitomi(url)
