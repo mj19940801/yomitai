@@ -479,33 +479,56 @@
 <script>
 "use strict";
 /* ===================== Storage (IndexedDB) ===================== */
-const DB_NAME = "yomitai", STORE = "items";
+const DB_NAME = "yomitai", STORE = "items", TSTORE = "thumbs";
 let db;
 function openDB(){
   return new Promise((res, rej) => {
-    const r = indexedDB.open(DB_NAME, 1);
-    r.onupgradeneeded = () => r.result.createObjectStore(STORE, {keyPath: "id"});
+    const r = indexedDB.open(DB_NAME, 2);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      if (!d.objectStoreNames.contains(STORE)) d.createObjectStore(STORE, {keyPath: "id"});
+      // 取り込んだ表紙画像は作品データとは別に置く（作品データを軽く保つため）。k = 同期用の区分け
+      if (!d.objectStoreNames.contains(TSTORE)) d.createObjectStore(TSTORE, {keyPath: "id"}).createIndex("k", "k");
+    };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
   });
 }
+function thumbGet(ids){
+  return new Promise(res => {
+    const out = new Map(), s = db.transaction(TSTORE).objectStore(TSTORE); let n = ids.length;
+    if (!n) return res(out);
+    for (const id of ids){ const r = s.get(id); r.onsuccess = () => { if (r.result) out.set(id, r.result); if (!--n) res(out); }; r.onerror = () => { if (!--n) res(out); }; }
+  });
+}
+function thumbsOfShard(k){ return new Promise(res => { const r = db.transaction(TSTORE).objectStore(TSTORE).index("k").getAll(k); r.onsuccess = () => res(r.result || []); r.onerror = () => res([]); }); }
+function thumbPutRaw(recs){ return new Promise(res => { const t = db.transaction(TSTORE, "readwrite"), s = t.objectStore(TSTORE); for (const x of recs) s.put(x); t.oncomplete = () => res(); t.onerror = () => res(); }); }
 function dbAll(){ return new Promise((res, rej) => { const r = db.transaction(STORE).objectStore(STORE).getAll(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+/* 表紙画像（data URL）は it.thumb に入れて保存すると、ここで別の置き場に移し、it.thumb は "1"（あり）の印になる */
+const shardOf = id => { let h = 2166136261; for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619); h ^= h >>> 16; h = Math.imul(h, 0x45d9f3b); h ^= h >>> 16; return (h & 255).toString(16).padStart(2, "0"); };
+const thumbCache = new Map();
+function cacheThumb(id, data){ thumbCache.delete(id); thumbCache.set(id, data); if (thumbCache.size > 400) thumbCache.delete(thumbCache.keys().next().value); }
 /* touch=true のときは「この端末で変更した」として時刻を記録し、同期を予約する */
 function dbPut(list, touch = true){
   const now = Date.now();
   if (touch) for (const it of list) it.updatedAt = now;
+  const th = [];
+  for (const it of list) if (typeof it.thumb === "string" && it.thumb.startsWith("data:")){
+    th.push({id: it.id, k: shardOf(it.id), data: it.thumb, t: now}); cacheThumb(it.id, it.thumb); it.thumb = "1";
+  }
   return new Promise((res, rej) => {
-    const t = db.transaction(STORE, "readwrite"), s = t.objectStore(STORE);
+    const t = db.transaction([STORE, TSTORE], "readwrite"), s = t.objectStore(STORE), ts = t.objectStore(TSTORE);
     for (const it of list) s.put(it);
-    t.oncomplete = () => { if (touch && list.length) scheduleSync(); res(); };
+    for (const x of th) ts.put(x);
+    t.oncomplete = () => { if (th.length) markThumbsDirty(th.map(x => x.k)); if ((touch && list.length) || th.length) scheduleSync(); res(); };
     t.onerror = () => rej(t.error);
   });
 }
 function dbDel(ids, touch = true){
   if (touch && ids.length){ const tomb = getTomb(), now = Date.now(); for (const id of ids) tomb[id] = now; setTomb(tomb); }
   return new Promise((res, rej) => {
-    const t = db.transaction(STORE, "readwrite"), s = t.objectStore(STORE);
-    for (const id of ids) s.delete(id);
+    const t = db.transaction([STORE, TSTORE], "readwrite"), s = t.objectStore(STORE), ts = t.objectStore(TSTORE);
+    for (const id of ids){ s.delete(id); ts.delete(id); thumbCache.delete(id); }
     t.oncomplete = () => { if (touch && ids.length) scheduleSync(); res(); };
     t.onerror = () => rej(t.error);
   });
@@ -622,7 +645,12 @@ function autoKind(u){
   try{ const x = new URL(u); return classifyPath(x.pathname, x.host.replace(/^www\./, ""), x.search, x.hash); }
   catch{ return "work"; }
 }
-function classify(it){ return it.kind || autoKind(it.url); }
+const kindCache = new Map();
+function classify(it){
+  if (it.kind) return it.kind;
+  let k = kindCache.get(it.url); if (k === undefined){ k = autoKind(it.url); kindCache.set(it.url, k); }
+  return k;
+}
 const isSearch = k => k === "web" || k === "site";
 
 /* 検索ページの検索ワードを取り出す */
@@ -664,7 +692,23 @@ function badCover(it){
   return /^https?:\/\/([\w-]+\.)?hitomi\.la\//i.test(it.url) && !it.thumb;
 }
 const hasCover = it => !!it.cover && !badCover(it);
-function coverSrc(it){ return /^data:image\/(webp|png|jpeg|gif|avif);base64,[A-Za-z0-9+\/=]+$/.test(it.thumb || "") ? it.thumb : safeHref(it.cover); }
+const DATA_IMG = /^data:image\/(webp|png|jpeg|gif|avif);base64,[A-Za-z0-9+\/=]+$/;
+const BLANK = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+function coverSrc(it){
+  if (DATA_IMG.test(it.thumb || "")) return it.thumb;
+  if (it.thumb === "1") return thumbCache.get(it.id) || BLANK;   // 取り込んだ画像は描画のあとで読み込む（hydrateThumbs）
+  return safeHref(it.cover);
+}
+async function hydrateThumbs(){
+  const els = [...document.querySelectorAll('img[data-tid]')].filter(e => e.getAttribute("src") === BLANK);
+  if (!els.length) return;
+  const got = await thumbGet([...new Set(els.map(e => e.dataset.tid))]);
+  for (const e of els){
+    const r = got.get(e.dataset.tid);
+    if (r && DATA_IMG.test(r.data)){ cacheThumb(r.id, r.data); e.src = r.data; }
+    else { const it = getItem(e.dataset.tid); e.src = it ? safeHref(it.cover) : BLANK; }   // まだ同期で届いていない
+  }
+}
 function index(){ byKey.clear(); for (const it of items) byKey.set(normUrl(it.url), it); }
 function fill(it){ // 古いデータに新フィールドを補う
   for (const k of ["title", "author", "circle", "parody", "cover", "thumb", "memo"]) if (typeof it[k] !== "string") it[k] = "";
@@ -788,6 +832,13 @@ function valuesOf(it, f){
   if (f === "tag") return it.tags;
   return [];
 }
+const hayCache = new WeakMap();   // 検索用の文字列を作品ごとに作っておく（変更されたら作り直す）
+function hayOf(it){
+  const c = hayCache.get(it), st = stamp2(it);
+  if (c && c.st === st) return c.s;
+  const s = [it.title, it.url, it.author, it.circle, it.parody, it.tags.join(" "), it.memo].join(" ").toLowerCase();
+  hayCache.set(it, {st, s}); return s;
+}
 function query(){
   const raw = $("#q").value.trim().toLowerCase();
   const tokens = raw ? raw.split(/\s+/) : [];
@@ -801,8 +852,7 @@ function query(){
       if (t.startsWith("#")){ if (!it.tags.some(g => g.toLowerCase() === t.slice(1))) return false; }
       else if (t.startsWith("site:")){ if (!domainOf(it.url).includes(t.slice(5))) return false; }
       else {
-        const hay = [it.title, it.url, it.author, it.circle, it.parody, it.tags.join(" "), it.memo].join(" ").toLowerCase();
-        if (!hay.includes(t)) return false;
+        if (!hayOf(it).includes(t)) return false;
       }
     }
     return true;
@@ -848,6 +898,7 @@ function render(){
   more.hidden = current.length <= shown;
   more.textContent = `さらに表示（残り ${current.length - shown} 件）`;
   updateBulk();
+  hydrateThumbs();
 }
 function coverHTML(it, cls){
   const d = domainOf(it.url);
@@ -855,7 +906,7 @@ function coverHTML(it, cls){
   const ph = isSearch(k) ? `<span class="fav" style="background:#2c3440;color:#9fc4ff">🔍</span>`
     : `<span class="fav" style="background:${hue(d)}">${esc((d[0] || "?").toUpperCase())}</span>`;
   if (!hasCover(it)) return ph;
-  return `<img class="${cls}" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" src="${esc(coverSrc(it))}" data-cover data-ref="${esc(it.url)}">`;
+  return `<img class="${cls}" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" src="${esc(coverSrc(it))}" data-cover data-ref="${esc(it.url)}"${it.thumb === "1" ? ` data-tid="${esc(it.id)}"` : ""}>`;
 }
 function whoHTML(it){
   const parts = [];
@@ -937,7 +988,7 @@ function pagePlaceholder(it){
 }
 function cardHTML(it){
   const sel = selected.has(it.id), badge = BADGE[it.status], d = domainOf(it.url);
-  const img = hasCover(it) ? `<img loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" src="${esc(coverSrc(it))}" data-cover data-ref="${esc(it.url)}">` : "";
+  const img = hasCover(it) ? `<img loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" src="${esc(coverSrc(it))}" data-cover data-ref="${esc(it.url)}"${it.thumb === "1" ? ` data-tid="${esc(it.id)}"` : ""}>` : "";
   const subs = [whoHTML(it).replace(/<\/?div[^>]*>/g, ""), kindHTML(it, "kindl")].filter(Boolean).join(" ・ ");
   return `<div class="card ${it.status === "read" ? "read" : ""} ${sel ? "sel" : ""}" data-id="${it.id}">
     <label class="cbw" title="選択"><input class="cb" type="checkbox" ${sel ? "checked" : ""} data-act="sel"></label>
@@ -993,11 +1044,14 @@ $("#list").addEventListener("click", async e => {
   if (act === "sel"){ actEl.checked ? selected.add(it.id) : selected.delete(it.id); row.classList.toggle("sel", actEl.checked); updateBulk(); return; }
   if (act === "facet"){ setFacet(actEl.dataset.f, actEl.dataset.v); return; }
   if (act === "kind"){ kindSel = actEl.dataset.k; shown = PAGE; render(); window.scrollTo(0, 0); return; }
-  if (act === "star"){ it.star = !it.star; await dbPut([it]); }
-  else if (act === "toggle"){ await setStatus([it], it.status === "read" ? "unread" : "read"); toast(it.status === "read" ? "読んだにしました" : "未読に戻しました"); }
-  else if (act === "hold"){ await setStatus([it], it.status === "hold" ? "unread" : "hold"); }
+  // 画面を先に更新して、保存はあとから（件数が多くても押した瞬間に反応する）
+  let saving;
+  if (act === "star"){ it.star = !it.star; saving = dbPut([it]); }
+  else if (act === "toggle"){ saving = setStatus([it], it.status === "read" ? "unread" : "read"); toast(it.status === "read" ? "読んだにしました" : "未読に戻しました"); }
+  else if (act === "hold"){ saving = setStatus([it], it.status === "hold" ? "unread" : "hold"); }
   else if (act === "edit"){ openEdit(it); return; }
   render();
+  if (saving) try{ await saving; }catch(err){ toast("保存に失敗しました：" + (err && err.message || err)); }
 });
 $("#more").onclick = () => { shown += PAGE * 2; render(); };
 let qTimer; $("#q").addEventListener("input", () => { clearTimeout(qTimer); qTimer = setTimeout(() => { shown = PAGE; render(); }, 150); });
@@ -1077,7 +1131,9 @@ const dlgEdit = $("#dlgEdit"); let editing = null, editThumb = null;
 function showPreview(){
   const u = $("#edCover").value.trim(); const im = $("#edPreview"); im.style.visibility = u ? "visible" : "hidden";
   const t = editThumb && editThumb.cover === u ? editThumb.thumb : (editing && editing.cover === u ? editing.thumb : "");
-  if (u) im.src = t ? coverSrc({thumb: t, cover: u}) : safeHref(u);
+  if (!u) return;
+  if (t === "1") thumbGet([editing.id]).then(m => { const r = m.get(editing.id); im.src = r ? r.data : safeHref(u); });
+  else im.src = t ? coverSrc({thumb: t, cover: u}) : safeHref(u);
 }
 $("#edCover").addEventListener("input", showPreview);
 function openEdit(it){
@@ -1275,8 +1331,13 @@ function download(name, text, type){
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
 }
 const stamp = () => new Date().toISOString().slice(0, 10);
-function backup(){
-  download(`yomitai_backup_${stamp()}.json`, JSON.stringify({version: 2, yomi: settings.yomi, items}, null, 1), "application/json");
+async function backup(){
+  // 表紙画像は別の置き場にあるので、バックアップには元どおり埋め込む
+  const snap = items.slice();
+  const all = await new Promise(res => { const r = db.transaction(TSTORE).objectStore(TSTORE).getAll(); r.onsuccess = () => res(r.result); r.onerror = () => res([]); });
+  const tmap = new Map(all.map(x => [x.id, x.data]));
+  const out = snap.map(i => i.thumb === "1" ? {...i, thumb: tmap.get(i.id) || ""} : i);
+  download(`yomitai_backup_${stamp()}.json`, JSON.stringify({version: 2, yomi: settings.yomi, items: out}, null, 1), "application/json");
   settings.lastBackup = Date.now(); saveSettings(); $("#backupBanner").hidden = true;
 }
 $("#btnExportJson").onclick = backup;
@@ -1308,6 +1369,7 @@ $("#importFile").onchange = async e => {
       const k = normUrl(raw.url), ex = byKey.get(k);
       if (ex){
         for (const f of ["title", "author", "circle", "parody", "cover", "memo"]) if (!ex[f] && raw[f]) ex[f] = raw[f];
+        if (!ex.thumb && DATA_IMG.test(raw.thumb || "")) ex.thumb = raw.thumb;
         ex.tags = [...new Set([...(ex.tags || []), ...(raw.tags || [])])];
         ex.star = ex.star || !!raw.star;
         if (raw.status === "read") ex.status = "read";
@@ -1315,6 +1377,7 @@ $("#importFile").onchange = async e => {
       } else {
         const it = fill({...raw, id: raw.id || uid(), status: ["unread", "hold", "read"].includes(raw.status) ? raw.status : "unread",
           star: !!raw.star, added: raw.added || Date.now()});
+        if (it.thumb && !DATA_IMG.test(it.thumb)) it.thumb = "";
         items.push(it); byKey.set(k, it); toPut.push(it); added++;
       }
     }
@@ -1369,7 +1432,7 @@ $("#btnClean").onclick = openClean;
 $("#cleanGo").onclick = async () => {
   const del = cleanTargets(); if (!del.length) return;
   if (!confirm(`${del.length}件を削除します。よろしいですか？`)) return;
-  if ($("#cleanBackup").checked) backup();
+  if ($("#cleanBackup").checked) await backup();
   await dbDel(del.map(i => i.id));
   const ids = new Set(del.map(i => i.id));
   items = items.filter(i => !ids.has(i.id)); index(); selected.clear();
@@ -1592,26 +1655,108 @@ async function aesKey(pass, saltB64){
     base, {name: "AES-GCM", length: 256}, false, ["encrypt", "decrypt"]);
   keyCache.set(k, key); return key;
 }
+/* 圧縮（gzip）してから暗号化する。対応していない古いブラウザでは圧縮なし */
+const CAN_GZ = typeof CompressionStream === "function";
+async function gz(bytes, de){
+  const s = new Blob([bytes]).stream().pipeThrough(de ? new DecompressionStream("gzip") : new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+}
 async function packData(obj, saltB64){
-  const plain = new TextEncoder().encode(JSON.stringify(obj));
-  if (!syncCfg.pass) return JSON.stringify(obj);
+  let plain = new TextEncoder().encode(JSON.stringify(obj));
+  const z = CAN_GZ ? 1 : 0;
+  if (z) plain = await gz(plain);
+  if (!syncCfg.pass) return z ? JSON.stringify({yomitaiGz: 1, data: b64enc(plain)}) : JSON.stringify(obj);
   saltB64 = saltB64 || b64enc(crypto.getRandomValues(new Uint8Array(16)));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = new Uint8Array(await crypto.subtle.encrypt({name: "AES-GCM", iv}, await aesKey(syncCfg.pass, saltB64), plain));
-  return JSON.stringify({yomitaiEncrypted: 1, salt: saltB64, iv: b64enc(iv), data: b64enc(ct)});
+  return JSON.stringify({yomitaiEncrypted: 1, z, salt: saltB64, iv: b64enc(iv), data: b64enc(ct)});
 }
 async function unpackData(text){
   const o = JSON.parse(text);
+  if (o.yomitaiGz){
+    if (!CAN_GZ) throw new Error("このブラウザは新しい同期形式に対応していません。iOS / ブラウザを更新してください");
+    return {data: JSON.parse(new TextDecoder().decode(await gz(b64dec(o.data), true))), salt: null};
+  }
   if (!o.yomitaiEncrypted) return {data: o, salt: null};
   if (!syncCfg.pass) throw new Error("同期データは暗号化されています。合言葉を入れてください");
-  try{
-    const pt = await crypto.subtle.decrypt({name: "AES-GCM", iv: b64dec(o.iv)}, await aesKey(syncCfg.pass, o.salt), b64dec(o.data));
-    return {data: JSON.parse(new TextDecoder().decode(pt)), salt: o.salt};
-  }catch{ throw new Error("合言葉が違います（ほかの端末と同じ合言葉にしてください）"); }
+  let pt;
+  try{ pt = new Uint8Array(await crypto.subtle.decrypt({name: "AES-GCM", iv: b64dec(o.iv)}, await aesKey(syncCfg.pass, o.salt), b64dec(o.data))); }
+  catch{ throw new Error("合言葉が違います（ほかの端末と同じ合言葉にしてください）"); }
+  if (o.z){
+    if (!CAN_GZ) throw new Error("このブラウザは新しい同期形式に対応していません。iOS / ブラウザを更新してください");
+    pt = await gz(pt, true);
+  }
+  return {data: JSON.parse(new TextDecoder().decode(pt)), salt: o.salt};
+}
+/* ---- 表紙画像の同期：256個の小さなファイル（yomitai-thumbs/00.json〜ff.json）に分け、変わった分だけ送る ---- */
+const THUMB_DIR = "yomitai-thumbs";
+function getTS(){ try{ return Object.assign({known: {}, dirty: [], pending: {}}, JSON.parse(localStorage.getItem("yomitai_tsync") || "{}")); }catch{ return {known: {}, dirty: [], pending: {}}; } }
+function setTS(ts){ localStorage.setItem("yomitai_tsync", JSON.stringify(ts)); }
+function markThumbsDirty(ks){ const ts = getTS(); ts.dirty = [...new Set([...ts.dirty, ...ks])]; setTS(ts); }
+async function getFile(path){
+  const r = await gh("GET", null, null, path);
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(ghError(r));
+  const j = await r.json();
+  if (j.content && j.encoding === "base64") return {sha: j.sha, text: new TextDecoder().decode(b64dec(j.content))};
+  const raw = await gh("GET", null, "application/vnd.github.raw+json", path);
+  if (!raw.ok) throw new Error(ghError(raw));
+  return {sha: j.sha, text: await raw.text()};
+}
+async function pool(list, n, fn){ let i = 0; await Promise.all(Array.from({length: Math.min(n, list.length)}, async () => { while (i < list.length) await fn(list[i++]); })); }
+/* 他の端末が更新した区分けを取ってくる */
+async function pullThumbs(remoteMan, ts, byId){
+  const need = Object.keys(remoteMan).filter(k => remoteMan[k] !== ts.known[k] && !(ts.pending[k] >= remoteMan[k]));
+  let n = 0;
+  await pool(need, 4, async k => {
+    const f = await getFile(`${THUMB_DIR}/${k}.json`);
+    if (f){
+      const t = (await unpackData(f.text)).data.t || {};
+      const have = await thumbGet(Object.keys(t));
+      const recs = [], marks = [];
+      for (const [id, [time, data]] of Object.entries(t)){
+        const it = byId.get(id); if (!it || !DATA_IMG.test(data)) continue;
+        const h = have.get(id);
+        if (!h || h.t < time){ recs.push({id, k, data, t: time}); thumbCache.delete(id); }
+        if (it.thumb !== "1" && it.thumb !== ""){ it.thumb = "1"; marks.push(it); }
+      }
+      if (recs.length){ await thumbPutRaw(recs); n += recs.length; }
+      if (marks.length) await dbPut(marks, false);
+    }
+    ts.known[k] = remoteMan[k];
+  });
+  return n;
+}
+/* この端末で変わった区分けを送る（向こうの分とまとめてから） */
+async function pushThumbs(ts, byId, salt){
+  for (const k of [...ts.dirty]){
+    for (let attempt = 0; ; attempt++){
+      const path = `${THUMB_DIR}/${k}.json`;
+      const f = await getFile(path);
+      const remoteT = f ? ((await unpackData(f.text)).data.t || {}) : {};
+      const out = {};
+      for (const [id, v] of Object.entries(remoteT)) if (byId.get(id)?.thumb === "1") out[id] = v;
+      const newer = [];
+      for (const r of await thumbsOfShard(k)){
+        if (byId.get(r.id)?.thumb !== "1") continue;
+        if (!out[r.id] || out[r.id][0] <= r.t) out[r.id] = [r.t, r.data];
+        else newer.push({id: r.id, k, data: out[r.id][1], t: out[r.id][0]});   // 向こうの方が新しい
+      }
+      if (newer.length) await thumbPutRaw(newer);
+      const content = await packData({t: out}, salt);
+      const r = await gh("PUT", {message: "thumbs " + k, content: b64enc(new TextEncoder().encode(content)), ...(f ? {sha: f.sha} : {})}, null, path);
+      if ((r.status === 409 || r.status === 422) && attempt < 3) continue;
+      if (!r.ok) throw new Error(ghError(r));
+      const ver = Date.now();
+      ts.pending[k] = ver; ts.known[k] = ver;
+      ts.dirty = ts.dirty.filter(x => x !== k); setTS(ts);
+      break;
+    }
+  }
 }
 /* --- GitHub API --- */
-async function gh(method, body, accept){
-  const r = await fetch(`https://api.github.com/repos/${syncCfg.repo}/contents/${SYNC_PATH}`, {
+async function gh(method, body, accept, path = SYNC_PATH){
+  const r = await fetch(`https://api.github.com/repos/${syncCfg.repo}/contents/${path}`, {
     method, cache: "no-store",
     headers: {"Authorization": "Bearer " + syncCfg.token, "Accept": accept || "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
       ...(body ? {"Content-Type": "application/json"} : {})},
@@ -1639,7 +1784,8 @@ async function pullRemote(){
   if (j.content && j.encoding === "base64") text = new TextDecoder().decode(b64dec(j.content));
   else { const raw = await gh("GET", null, "application/vnd.github.raw+json"); if (!raw.ok) throw new Error(ghError(raw)); text = await raw.text(); }
   const u = await unpackData(text);
-  return {sha: j.sha, data: u.data, salt: u.salt};
+  const o = JSON.parse(text);
+  return {sha: j.sha, data: u.data, salt: u.salt, old: CAN_GZ && !o.z && !o.yomitaiGz};
 }
 /* --- 統合：同じ作品は新しく変更された方を採用、削除は記録で反映 --- */
 const stamp2 = it => it.updatedAt || it.added || 0;
@@ -1677,6 +1823,7 @@ async function runSync(){
   try{
     for (let attempt = 0; attempt < 3; attempt++){
       const remote = await pullRemote();
+      const salt = remote.salt || (syncCfg.pass ? b64enc(crypto.getRandomValues(new Uint8Array(16))) : null);
       const localItems = (await dbAll()).map(fill);
       const merged = mergeData(localItems, getTomb(), remote.data || {});
       merged.yomi = Object.assign({}, (remote.data && remote.data.yomi) || {}, settings.yomi);
@@ -1688,15 +1835,27 @@ async function runSync(){
       if (changed.length) await dbPut(changed, false);
       if (removed.length) await dbDel(removed, false);
       setTomb(merged.deleted);
+      // 表紙画像：向こうで増えた分を取ってきて、こちらで増えた分を送る
+      const ts = getTS();
+      const byId = new Map(merged.items.map(i => [i.id, i]));
+      const remoteMan = (remote.data && remote.data.thumbs) || {};
+      const gotThumbs = await pullThumbs(remoteMan, ts, byId);
+      await pushThumbs(ts, byId, salt);
+      merged.thumbs = {...remoteMan};
+      for (const [k, v] of Object.entries(ts.pending)) if (!(merged.thumbs[k] >= v)) merged.thumbs[k] = v;
+      for (const it of merged.items) if (typeof it.thumb === "string" && it.thumb.startsWith("data:")) it.thumb = "1";   // 念のため（画像そのものは本体に入れない）
+      if (changed.length || removed.length || gotThumbs){ items = (await dbAll()).map(fill); index(); }
       settings.yomi = merged.yomi; saveSettings();
-      if (changed.length || removed.length){ items = (await dbAll()).map(fill); index(); }
       // GitHubに反映（違いがあるときだけ）
-      if (!remote.data || signature(remote.data) !== signature(merged) || JSON.stringify(remote.data.yomi || {}) !== JSON.stringify(merged.yomi)){
-        const content = await packData({version: 3, updated: Date.now(), ...merged}, remote.salt);
+      if (!remote.data || signature(remote.data) !== signature(merged) || JSON.stringify(remote.data.yomi || {}) !== JSON.stringify(merged.yomi)
+          || JSON.stringify(remoteMan) !== JSON.stringify(merged.thumbs) || remote.old){
+        const content = await packData({version: 4, updated: Date.now(), ...merged}, salt);
         const r = await gh("PUT", {message: "sync " + new Date().toISOString(), content: b64enc(new TextEncoder().encode(content)), ...(remote.sha ? {sha: remote.sha} : {})});
         if (r.status === 409 || r.status === 422){ continue; }   // 他の端末と同時に書き込んだ → やり直し
         if (!r.ok) throw new Error(ghError(r));
       }
+      ts.pending = {}; setTS(ts);
+      if (gotThumbs && !changed.length && !removed.length) render();
       syncState.last = Date.now(); localStorage.setItem("yomitai_sync_last", syncState.last);
       applied = changed.length + removed.length;
       if (applied) toast(`☁︎ 同期しました（反映 ${applied}件）`);
@@ -1755,6 +1914,10 @@ window.addEventListener("pageshow", e => { if (e.persisted && db) document.dispa
 (async () => {
   db = await openDB();
   items = (await dbAll()).map(fill);
+  {   // 以前の版で作品データに直接入れていた表紙画像を、別の置き場へ移す（初回だけ）
+    const inl = items.filter(i => typeof i.thumb === "string" && i.thumb.startsWith("data:"));
+    for (let i = 0; i < inl.length; i += 200) await dbPut(inl.slice(i, i + 200), false);
+  }
   index();
   if (!settings.firstUse){ settings.firstUse = Date.now(); saveSettings(); }
   setHelper(false);
