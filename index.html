@@ -117,6 +117,33 @@
   .card .sub .who,.card .sub .kindl{display:inline;font-size:11.5px}
   .card .acts{justify-content:space-between;padding:0}
   .card .acts button{padding:4px 8px}
+  /* 列を増やしてカードが細くなったときは、文字やボタンを小さくする */
+  .list.grid.dense{gap:12px 8px}
+  .card{container-type:inline-size}
+  @container (max-width:150px){
+    .card .cover{border-radius:12px}
+    .card .cbw{width:44px;height:44px;padding:5px}
+    .card .cbw::before{top:3px;left:3px;width:26px;height:26px;border-radius:7px}
+    .card .cb{width:20px;height:20px}
+    .card .st{top:6px;right:6px;font-size:10px;padding:1px 5px}
+    .pagep{padding:32px 7px 7px;gap:4px}
+    .pagep .pd{font-size:9.5px}
+    .pagep .pt{font-size:12.5px;-webkit-line-clamp:7}
+    .pagep .pw{font-size:10px}
+    .card .info{padding-top:5px;gap:4px}
+    .card .info .fi{width:14px;height:14px;font-size:8px;border-radius:4px}
+    .card .info .title{font-size:12px}
+    .card .sub,.card .sub .who,.card .sub .kindl{font-size:10px}
+    .card .acts button{padding:3px 4px;font-size:13px}
+  }
+  @container (max-width:100px){
+    .card .info .fi,.card .sub{display:none}
+    .card .info .title{font-size:11px}
+    .card .acts button{padding:2px 2px;font-size:12px}
+    .pagep{padding-top:30px}
+    .pagep .pd,.pagep .pw{display:none}
+    .pagep .pt{font-size:11px;-webkit-line-clamp:6}
+  }
 
   .more{display:block;margin:14px auto;padding:10px 24px}
   .empty{color:var(--sub);text-align:center;padding:60px 20px}
@@ -204,6 +231,7 @@
       <span class="spacer"></span>
       <button class="primary" id="btnAdd">＋ 追加</button>
       <button id="btnView" title="表示切替（表紙 / リスト）">▦</button>
+      <button id="btnCols" title="表紙の列の数を変える">2列</button>
       <button id="btnRefresh" title="更新（同期して最新の状態にする）">🔄</button>
       <button id="btnRandom" title="未読からランダムに1件開く">🎲</button>
       <button id="btnMenu" title="設定・データ管理">⋯</button>
@@ -900,6 +928,11 @@ function render(){
   const el = $("#list");
   el.classList.toggle("grid", settings.view === "grid");
   $("#btnView").textContent = settings.view === "grid" ? "☰" : "▦";
+  const cols = settings.view === "grid" ? (settings.cols || 0) : 0;
+  el.style.gridTemplateColumns = cols ? `repeat(${cols},minmax(0,1fr))` : "";
+  el.classList.toggle("dense", cols >= 3);
+  $("#btnCols").hidden = settings.view !== "grid";
+  $("#btnCols").textContent = cols ? `${cols}列` : (isPhone() ? "2列" : "自動");
   if (!current.length){
     el.innerHTML = `<div class="empty" style="grid-column:1/-1">${items.length ? "該当するページはありません" : "まだ何もありません。<br>「＋ 追加」からSafariのタブのURLを貼り付けてください。"}</div>`;
   } else {
@@ -1069,6 +1102,13 @@ $("#more").onclick = () => { shown += PAGE * 2; render(); };
 let qTimer; $("#q").addEventListener("input", () => { clearTimeout(qTimer); qTimer = setTimeout(() => { shown = PAGE; render(); }, 150); });
 $("#sort").onchange = () => { shown = PAGE; render(); };
 $("#kind").onchange = e => { kindSel = e.target.value; shown = PAGE; selected.clear(); render(); };
+/* 表紙の列の数（この端末だけの設定）。スマホは 2→3→4、パソコンは 自動→3→4→5→6 の順に切り替え */
+const isPhone = () => matchMedia("(max-width:600px)").matches;
+$("#btnCols").onclick = () => {
+  const opts = isPhone() ? [0, 3, 4] : [0, 3, 4, 5, 6];
+  const i = opts.indexOf(settings.cols || 0);
+  settings.cols = opts[(i + 1) % opts.length]; saveSettings(); render();
+};
 $("#btnView").onclick = () => { settings.view = settings.view === "grid" ? "list" : "grid"; saveSettings(); render(); };
 $("#tabs").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
