@@ -34,7 +34,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, urljoin, unquote, quote
 URL_SAFE = ":/?#[]@!$&'()*+,;=%~"
 
-VERSION = 4   # index.html の HELPER_VERSION と合わせる
+VERSION = 5   # index.html の HELPER_VERSION と合わせる
 PORT = int(os.environ.get("YOMITAI_PORT", "8765"))
 HERE = os.path.dirname(os.path.abspath(__file__))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -326,7 +326,15 @@ EXTRACT_JS = r"""async () => {
            author: R.author || (siteish(a) ? '' : a) || '', circle: R.circle || '', parody: R.parody || '' };
 }""".replace("(PEOPLE)", "(" + PEOPLE_JS + ")")
 
-GATE = re.compile(r"年齢|18歳|成人向け|age verif|are you 18|just a moment|attention required|cloudflare|access denied|403 forbidden", re.I)
+GATE = re.compile(r"年齢|18歳|成人向け|age verif|are you 18|just a moment|attention required|cloudflare|access denied|403 forbidden"
+                  r"|しばらくお待ち|お待ちください|please wait|one moment|checking your browser|verifying you are human|人間であることを確認"
+                  r"|ddos-guard|security check|セキュリティ(?:チェック|確認)|captcha", re.I)
+# ロボット確認（Cloudflareなど）の待機画面。作品のタイトルとしては使わない
+CHALLENGE = re.compile(r"^\s*(?:しばらくお待ちください|お待ちください|少々お待ちください|just a moment|one moment|please wait|attention required"
+                       r"|checking your browser|verifying you are human|人間であることを確認|ddos-guard|security check|セキュリティ(?:チェック|確認)"
+                       r"|access denied|アクセス(?:が)?拒否|403 forbidden|forbidden|robot check|captcha)", re.I)
+def is_challenge(t):
+    return bool(t) and len(t.strip()) <= 60 and bool(CHALLENGE.search(t))
 
 class BrowserWorker:
     def __init__(self):
@@ -364,6 +372,18 @@ class BrowserWorker:
             if not self.ctx:
                 self.error = "Edge / Chrome を起動できませんでした: " + str(last)[:200]
                 raise RuntimeError(self.error)
+            # 見えないモードのEdgeは名乗りに "Headless" が付き、確認画面で止められやすい。
+            # 年齢確認・ログイン用ウィンドウ（普通のEdge）と同じ名乗りにそろえて開き直す
+            if not headed:
+                try:
+                    pg = self.ctx.pages[0] if self.ctx.pages else await self.ctx.new_page()
+                    ua = await pg.evaluate("navigator.userAgent")
+                    if "Headless" in ua:
+                        await self.ctx.close(); self.ctx = None
+                        self.ctx = await self.pw.chromium.launch_persistent_context(**base, **extra, user_agent=ua.replace("Headless", ""))
+                except Exception:
+                    if not self.ctx:
+                        self.ctx = await self.pw.chromium.launch_persistent_context(**base, **extra)
             self.headed, self.error = headed, ""
             ctx = self.ctx
             try:   # 前回の年齢確認（閉じると消えるタイプのクッキー）を戻す
@@ -388,6 +408,16 @@ class BrowserWorker:
                 except Exception:
                     pass
                 await page.wait_for_timeout(400)
+                # 「しばらくお待ちください」（ロボット確認）なら、自動で本来のページに進むのを少し待つ
+                if is_challenge(await page.title()):
+                    for _ in range(15):
+                        await page.wait_for_timeout(1000)
+                        if not is_challenge(await page.title()):
+                            try:
+                                await page.wait_for_load_state("networkidle", timeout=5000)
+                            except Exception:
+                                pass
+                            break
                 return await page.evaluate(EXTRACT_JS)
             finally:
                 await page.close()
@@ -556,6 +586,10 @@ def get_meta_best_inner(url):
             err = err or e
     if not m:
         raise err or RuntimeError("取得できませんでした")
+    if is_challenge(m.get("title", "")):
+        m["title"] = ""          # 確認画面の見出しはタイトルにしない
+        m["blocked"] = True
+        m["image"] = m["thumb"] = ""   # 確認画面の画像も作品のものではない
     return m
 
 class Handler(BaseHTTPRequestHandler):

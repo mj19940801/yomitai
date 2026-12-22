@@ -643,8 +643,12 @@ function prettyUrl(u){
 /* 「タイトル | サイト名」「タイトル - E-Hentai Galleries」などの末尾のサイト名を除く */
 /* ページタイトルの前後に付いたサイト名・分類（【エロ同人誌】〜 | サイト名 など）を除く */
 const JUNK = /へんたい|ヘンタイ|エロ|同人|漫画|マンガ|まんが|コミック|無料|成年|r-?18|hentai|doujin|read online|まとめ|読み放題|galleries|gallery|オンライン/i;
+/* ロボット確認・待機画面（Cloudflareの「しばらくお待ちください」など）の見出しは、作品のタイトルではない */
+const GATE_TITLE = /^\s*(しばらくお待ちください|お待ちください|少々お待ちください|just a moment|one moment|please wait|attention required|checking your browser|verifying you are human|人間であることを確認|ddos-guard|security check|セキュリティ(チェック|確認)|access denied|アクセス(が)?拒否|403 forbidden|forbidden|robot check|captcha)/i;
+const isGateTitle = t => !!t && t.trim().length <= 60 && GATE_TITLE.test(t);
 function cleanTitle(t, u){
   t = (t || "").trim();
+  if (isGateTitle(t)) return "";
   const lab = (domainOf(u).split(".").slice(-2, -1)[0] || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
   const isSiteName = x => (lab.length >= 3 && x.replace(/[^a-z0-9]/gi, "").toLowerCase().includes(lab)) || JUNK.test(x);
   t = t.replace(/\s+-\s+read online\b.*$/i, "").trim();
@@ -723,7 +727,7 @@ function cleanQuery(q){
 function safeHref(u){ return /^https?:\/\//i.test(u) ? u : "#"; }
 /* 表紙の表示元：iPhoneから直接表示できないサイトの表紙は、PCで取り込んだ画像（thumb）を使う */
 const META_VER = 3;
-const HELPER_VERSION = 4;   // yomitai_server.py の VERSION と合わせる   // 取得のしくみを直したら上げる → 以前失敗したものも「全部取得」で取り直す
+const HELPER_VERSION = 5;   // yomitai_server.py の VERSION と合わせる   // 取得のしくみを直したら上げる → 以前失敗したものも「全部取得」で取り直す
 function badCover(it){
   const c = it.cover || "";
   if (!c) return false;
@@ -1300,7 +1304,7 @@ async function fetchMeta(list, force){
   const todo = list.filter(it => classify(it) === "work");
   if (!todo.length){ toast("取得が必要なものはありません"); return; }
   fetching = true; fetchStop = false;
-  let done = 0, ok = 0, pending = [];
+  let done = 0, ok = 0, blocked = 0, pending = [];
   $("#progress").classList.add("show");
   const upd = () => { $("#progText").textContent = `表紙・情報を取得中 ${done}/${todo.length}（成功 ${ok}）`; $("#progBar").style.width = (done / todo.length * 100) + "%"; };
   upd();
@@ -1311,6 +1315,7 @@ async function fetchMeta(list, force){
       const it = todo[next++];
       const m = await getMeta(it.url);
       it.metaTried = it.peopleTried = Date.now(); it.metaVer = META_VER;
+      if (m && m.blocked && !m.image) blocked++;
       if (m && (m.image || m.title || m.author)){
         ok++; it.metaFailed = false;
         if (m.image && /^https?:\/\//i.test(m.image) && (force || !hasCover(it))){ it.cover = m.image; it.thumb = m.thumb || ""; it.thumbChecked = Date.now(); }
@@ -1326,7 +1331,8 @@ async function fetchMeta(list, force){
   await flush();
   fetching = false;
   $("#progress").classList.remove("show");
-  toast(`取得完了：成功 ${ok} / ${done}件` + (done - ok ? `（失敗分はブックマークレットか手入力で）` : ""), 4000);
+  toast(`取得完了：成功 ${ok} / ${done}件` + (blocked ? `。${blocked}件はロボット確認画面で止められました。⋯メニューの「① 年齢確認・ログイン用のEdgeを開く」でそのサイトを一度開いて確認を通してから、「取得に失敗したものを再試行」を押してください`
+    : done - ok ? `（失敗分はブックマークレットか手入力で）` : ""), blocked ? 9000 : 4000);
 }
 $("#progStop").onclick = () => { fetchStop = true; };
 $("#btnFetchAll").onclick = () => { $("#dlgMenu").close(); fetchMeta(items.filter(i => (!hasCover(i) || !i.title) && (!i.metaFailed || (i.metaVer || 0) < META_VER)), false); };
@@ -2062,6 +2068,11 @@ window.addEventListener("pageshow", e => { if (e.persisted && db) document.dispa
   {   // 以前の版で作品データに直接入れていた表紙画像を、別の置き場へ移す（初回だけ）
     const inl = items.filter(i => typeof i.thumb === "string" && i.thumb.startsWith("data:"));
     for (let i = 0; i < inl.length; i += 200) await dbPut(inl.slice(i, i + 200), false);
+  }
+  {   // 以前の版でタイトルに入ってしまった「しばらくお待ちください」などを消して、取り直せるようにする
+    const bad = items.filter(i => isGateTitle(i.title));
+    for (const it of bad){ it.title = ""; it.metaFailed = false; }
+    if (bad.length) await dbPut(bad);
   }
   index();
   if (!settings.firstUse){ settings.firstUse = Date.now(); saveSettings(); }
