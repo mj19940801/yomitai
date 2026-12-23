@@ -474,7 +474,7 @@
       <p class="hint">iPhone単体では、ブラウザの制限で登録済みのURLの表紙をまとめて取ることはできません。<br>
       ・<b>順番に：</b>下のボタンを押すと、表紙がないページを1つずつ開きます。開いたらブックマークレット「あとで読む」をタップ → 取り込んで自動で次のページへ。<br>
       ・<b>まとめて：</b>Windowsで <code>start.bat</code> を起動 → 開いたページ（localhost:8765）で同期を設定 → この欄のボタンで全部取得。結果は同期でiPhoneに届きます。</p>
-      <div class="row"><button type="button" class="primary" id="btnChain">表紙がないページを順番に開く</button></div>
+      <div class="row"><select id="chainSite"></select><button type="button" class="primary" id="btnChain">表紙がないページを順番に開く</button></div>
       <p class="hint" id="chainCount"></p>
     </div>
     </div>
@@ -1331,7 +1331,7 @@ async function fetchMeta(list, force){
   await flush();
   fetching = false;
   $("#progress").classList.remove("show");
-  toast(`取得完了：成功 ${ok} / ${done}件` + (blocked ? `。${blocked}件はロボット確認画面で止められました。⋯メニューの「① 年齢確認・ログイン用のEdgeを開く」でそのサイトを一度開いて確認を通してから、「取得に失敗したものを再試行」を押してください`
+  toast(`取得完了：成功 ${ok} / ${done}件` + (blocked ? `。${blocked}件はサイトのロボット確認で止められました（自動では取れないサイトです）。iPhoneの⋯メニュー「表紙がないページを順番に開く」でサイトを選んで、ブックマークレットで取り込んでください`
     : done - ok ? `（失敗分はブックマークレットか手入力で）` : ""), blocked ? 9000 : 4000);
 }
 $("#progStop").onclick = () => { fetchStop = true; };
@@ -1596,9 +1596,22 @@ function chainGo(c){
   if (!it){ setChain(null); return false; }
   setChain(c); location.href = it.url; return true;
 }
-function updateChainCount(){ const n = chainTodo().length; $("#chainCount").textContent = n ? `表紙がない作品：${n} 件` : "表紙がない作品はありません"; $("#btnChain").disabled = !n; }
+/* サイトごとに選べるように（ロボット確認で止められるサイトだけ先に、など） */
+const chainList = () => { const d = $("#chainSite").value; return chainTodo().filter(i => !d || domainOf(i.url) === d); };
+function updateChainCount(){
+  const all = chainTodo(), cnt = new Map();
+  for (const it of all){ const d = domainOf(it.url); cnt.set(d, (cnt.get(d) || 0) + 1); }
+  const sel = $("#chainSite"), keep = sel.value;
+  sel.innerHTML = `<option value="">すべてのサイト（${all.length}件）</option>` +
+    [...cnt].sort((a, b) => b[1] - a[1]).map(([d, n]) => `<option value="${esc(d)}">${esc(d)}（${n}件）</option>`).join("");
+  sel.value = cnt.has(keep) ? keep : "";
+  const n = chainList().length;
+  $("#chainCount").textContent = n ? `表紙がない作品：${n} 件` : "表紙がない作品はありません";
+  $("#btnChain").disabled = !n;
+}
+$("#chainSite").onchange = updateChainCount;
 $("#btnChain").onclick = () => {
-  const ids = chainTodo().map(i => i.id);
+  const ids = chainList().map(i => i.id);
   if (!ids.length){ toast("表紙がない作品はありません"); return; }
   if (!confirm(`表紙がない ${ids.length} 件を順番に開きます。\n各ページで、お気に入りの「あとで読む」（ブックマークレット）をタップしてください。取り込むと自動で次のページを開きます。`)) return;
   chainGo({ids, i: 0});
