@@ -592,6 +592,9 @@ def get_meta_best_inner(url):
         m["image"] = m["thumb"] = ""   # 確認画面の画像も作品のものではない
     return m
 
+STATIC_FILES = {"apple-touch-icon.png": "image/png", "icon-192.png": "image/png", "icon-512.png": "image/png",
+                "favicon.png": "image/png", "icon.svg": "image/svg+xml", "manifest.webmanifest": "application/manifest+json"}
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass  # 閲覧したURLをログに残さない
@@ -616,6 +619,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(b)))
             self.end_headers()
             self.wfile.write(b)
+        elif u.path.lstrip("/") in STATIC_FILES:   # アイコンなど
+            name = u.path.lstrip("/")
+            try:
+                with open(os.path.join(HERE, name), "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", STATIC_FILES[name])
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except OSError:
+                self.send_json(404, {"error": "not found"})
         elif u.path == "/api/ping":
             self.send_json(200, {"ok": True, "version": VERSION, "browser": HAS_PW, "browserError": BROWSER.error if BROWSER else ""})
         elif u.path in ("/api/browser/login", "/api/browser/done"):
