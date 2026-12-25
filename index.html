@@ -745,11 +745,13 @@ const DATA_IMG = /^data:image\/(webp|png|jpeg|gif|avif);base64,[A-Za-z0-9+\/=]+$
 const BLANK = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
 function coverSrc(it){
   if (DATA_IMG.test(it.thumb || "")) return it.thumb;
-  if (it.thumb === "1") return thumbCache.get(it.id) || BLANK;   // 取り込んだ画像は描画のあとで読み込む（hydrateThumbs）
+  if (it.thumb === "1") return BLANK;   // 取り込んだ画像は描画のすぐあとに入れる（hydrateThumbs）。HTMLを毎回同じにして作り直しを減らす
   return safeHref(it.cover);
 }
 async function hydrateThumbs(){
-  const els = [...document.querySelectorAll('img[data-tid]')].filter(e => e.getAttribute("src") === BLANK);
+  let els = [...document.querySelectorAll('img[data-tid]')].filter(e => e.getAttribute("src") === BLANK);
+  for (const e of els){ const d = thumbCache.get(e.dataset.tid); if (d) e.src = d; }   // 覚えているものはすぐ（ちらつかない）
+  els = els.filter(e => e.getAttribute("src") === BLANK);
   if (!els.length) return;
   const got = await thumbGet([...new Set(els.map(e => e.dataset.tid))]);
   for (const e of els){
@@ -925,14 +927,39 @@ function query(){
 
 /* ===================== 表示 ===================== */
 let current = [];
-function render(){
-  current = query();
+/* 上の件数・同期の表示だけ更新（一覧は作り直さない） */
+function updateStats(){
   const c = {unread: 0, hold: 0, read: 0};
   for (const it of items) c[it.status]++;
-  renderKindSelect();
-  $("#stats").innerHTML = `未読 <b>${c.unread}</b> ・ 保留 <b>${c.hold}</b> ・ 読んだ <b>${c.read}</b>` + syncBadge() +
+  const h = `未読 <b>${c.unread}</b> ・ 保留 <b>${c.hold}</b> ・ 読んだ <b>${c.read}</b>` + syncBadge() +
     (facet ? `<span class="chip" id="clrFacet">${FIELD_LABEL[facet.f]}${facet.v ? ": " + esc(facet.v) : ""} ✕</span>` : "");
+  if (updateStats.last === h) return;
+  updateStats.last = h; $("#stats").innerHTML = h;
   const cf = $("#clrFacet"); if (cf) cf.onclick = () => { facet = null; shown = PAGE; render(); };
+}
+/* 一覧の更新：中身が変わったカードだけ作り直し、ほかはそのまま残す（スクロール位置や読み込み済みの表紙を保つ） */
+const cardCache = new Map();
+let cardCacheView = "";
+const tmpl = document.createElement("template");
+function patchList(el, list, fn){
+  if (cardCacheView !== settings.view){ cardCache.clear(); cardCacheView = settings.view; }
+  const nodes = [], next = new Map();
+  for (const it of list){
+    const h = fn(it), c = cardCache.get(it.id);
+    let node;
+    if (c && c.h === h) node = c.el;
+    else { tmpl.innerHTML = h; node = tmpl.content.firstElementChild; }
+    next.set(it.id, {h, el: node}); nodes.push(node);
+  }
+  const keep = new Set(nodes);
+  for (const ch of [...el.children]) if (!keep.has(ch)) ch.remove();
+  for (let i = 0; i < nodes.length; i++) if (el.children[i] !== nodes[i]) el.insertBefore(nodes[i], el.children[i] || null);
+  cardCache.clear(); for (const [k, v] of next) cardCache.set(k, v);
+}
+function render(){
+  current = query();
+  renderKindSelect();
+  updateStats();
 
   const el = $("#list");
   el.classList.toggle("grid", settings.view === "grid");
@@ -942,12 +969,14 @@ function render(){
   el.classList.toggle("dense", cols >= 3);
   $("#btnCols").hidden = settings.view !== "grid";
   $("#btnCols").textContent = cols ? `${cols}列` : (isPhone() ? "2列" : "自動");
+  const y = window.scrollY;
   if (!current.length){
     el.innerHTML = `<div class="empty" style="grid-column:1/-1">${items.length ? "該当するページはありません" : "まだ何もありません。<br>「＋ 追加」からSafariのタブのURLを貼り付けてください。"}</div>`;
+    cardCache.clear();
   } else {
-    const fn = settings.view === "grid" ? cardHTML : rowHTML;
-    el.innerHTML = current.slice(0, shown).map(fn).join("");
+    patchList(el, current.slice(0, shown), settings.view === "grid" ? cardHTML : rowHTML);
   }
+  if (Math.abs(window.scrollY - y) > 2) window.scrollTo(0, y);   // 念のため、位置がずれたら戻す
   const more = $("#more");
   more.hidden = current.length <= shown;
   more.textContent = `さらに表示（残り ${current.length - shown} 件）`;
@@ -991,10 +1020,11 @@ function renderKindSelect(){
     const k = classify(it); n[k] = (n[k] || 0) + 1; all++;
   }
   const opt = (v, label, cnt) => `<option value="${v}" ${kindSel === v ? "selected" : ""}>${label}（${cnt}）</option>`;
-  $("#kind").innerHTML = opt("", "種類：すべて", all) +
+  const kh = opt("", "種類：すべて", all) +
     opt("work", "作品", n.work || 0) +
     opt("search", "探し中（検索ページ全部）", (n.web || 0) + (n.site || 0)) +
     KINDS.slice(1).map(([k, l]) => opt(k, "　" + l, n[k] || 0)).join("");
+  if (renderKindSelect.last !== kh){ renderKindSelect.last = kh; $("#kind").innerHTML = kh; }
 }
 function rowHTML(it){
   const d = domainOf(it.url), badge = BADGE[it.status], sel = selected.has(it.id);
@@ -1714,7 +1744,7 @@ function updateSyncUI(){
     : syncState.last ? `✅ ${esc(syncCfg.repo)} と同期済み（${new Date(syncState.last).toLocaleString("ja-JP")}）` : "設定済み（まだ同期していません）";
   $("#syNow").hidden = !syncCfg;
   if (syncCfg){ $("#syRepo").value = syncCfg.repo; $("#syToken").value = syncCfg.token; $("#syPass").value = syncCfg.pass || ""; }
-  $("#stats") && render();
+  $("#stats") && updateStats();   // 同期の表示だけ。一覧は中身が変わったときだけ更新する
 }
 /* 同期の進み具合（画面上部のバー） */
 function setProg(label, done, total, hint){ syncState.prog = label ? {label, done, total, hint} : null; drawProg(); }
@@ -2011,7 +2041,7 @@ async function runSync(){
       merged.thumbs = {...remoteMan};
       for (const [k, v] of Object.entries(ts.pending)) if (!(merged.thumbs[k] >= v)) merged.thumbs[k] = v;
       for (const it of merged.items) if (typeof it.thumb === "string" && it.thumb.startsWith("data:")) it.thumb = "1";   // 念のため（画像そのものは本体に入れない）
-      if (changed.length || removed.length || gotThumbs){ items = (await dbAll()).map(fill); index(); }
+      if (changed.length || removed.length || gotThumbs){ items = (await dbAll()).map(fill); index(); render(); }
       settings.yomi = merged.yomi; saveSettings();
       // GitHubに反映（違いがあるときだけ）
       if (!remote.data || signature(remote.data) !== signature(merged) || JSON.stringify(remote.data.yomi || {}) !== JSON.stringify(merged.yomi)
